@@ -1,0 +1,6 @@
+services:
+  solar-announce:
+    build: .
+    env_file: .env
+    restart: unless-stopped
+    container_name: solar-announce
