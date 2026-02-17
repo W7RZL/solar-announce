@@ -31,9 +31,12 @@ public class TigoScraper : ITigoScraper
             WaitUntil = WaitUntilState.NetworkIdle
         });
 
+        // Wait for the Vue chart component to render
+        var energyElement = page.Locator(".legend-row[data-series='0'] .legend-item-value");
+        await energyElement.WaitForAsync(new LocatorWaitForOptions { Timeout = 30000 });
+
         // Check if report date is today — if Tigo shows yesterday, no data exists for today
-        var dateElement = page.Locator(
-            "xpath=/html/body/div/div[1]/div/div/div/div[1]/div/div[1]/div[4]/button[2]");
+        var dateElement = page.Locator("button.btn-link-success.px-1");
 
         string dateText = "";
         try
@@ -43,7 +46,7 @@ public class TigoScraper : ITigoScraper
                 Timeout = 5000
             });
         }
-        catch (TimeoutException)
+        catch (Exception)
         {
             Log.Warning("Could not find date element, proceeding anyway");
         }
@@ -58,7 +61,7 @@ public class TigoScraper : ITigoScraper
         byte[]? chartScreenshot = null;
         try
         {
-            var chartElement = page.Locator("#system-chart > div:nth-child(2) > div:first-child");
+            var chartElement = page.Locator(".chart-parent");
             await chartElement.WaitForAsync(new LocatorWaitForOptions { Timeout = 10000 });
             chartScreenshot = await chartElement.ScreenshotAsync();
             Log.Information("Chart screenshot captured");
@@ -69,8 +72,6 @@ public class TigoScraper : ITigoScraper
         }
 
         // Extract daily energy value
-        var energyElement = page.Locator(
-            "xpath=/html/body/div[1]/div/div/div/div/div[2]/div/div[2]/div[2]/div[1]/span[2]");
         var energyText = await energyElement.InnerTextAsync(new LocatorInnerTextOptions
         {
             Timeout = 10000

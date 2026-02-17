@@ -29,6 +29,15 @@ dotnet test tests/SolarAnnounce.Tests/ --filter "FullyQualifiedName~TestClassNam
 
 All configuration is via environment variables. Copy `.env.example` to `.env` and fill in real values. The `.env` file is gitignored — never commit secrets.
 
+### Run Modes
+
+Set `RUN_MODE` env var to control execution:
+- `normal` (default) — wait for sunset, scrape→announce→email, wait for sunrise, repeat forever
+- `run-now` — skip waits, scrape→announce→email once, then exit
+- `dry-run` — skip waits, scrape once, log what would happen (no HA call, no email), then exit
+
+Both `run-now` and `dry-run` also skip the 60-second startup delay.
+
 ## Architecture
 
 ### Execution Flow
@@ -60,6 +69,6 @@ All configuration is via environment variables. Copy `.env.example` to `.env` an
 - **Microsoft.Extensions.Http** — IHttpClientFactory for Home Assistant API
 
 ### External Integrations
-- **Tigo Energy portal** (smart.tigoenergy.com) — scraped via Playwright
+- **Tigo Energy portal** (smart.tigoenergy.com) — scraped via Playwright; public share URL uses `/p/{name}/fleet/system/charts/index` path (changed from `/p/{name}/system/charts` in ~2025). The page is a Vue SPA — selectors must wait for Vue to render after `NetworkIdle`.
 - **Home Assistant** — TTS announcements via REST API
 - **iCloud SMTP** — email relay for daily reports
