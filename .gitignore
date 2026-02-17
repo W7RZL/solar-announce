@@ -9,6 +9,9 @@ obj/
 *.user
 *.suo
 
+# Claude Code local settings
+.claude/settings.local.json
+
 # Secrets - NEVER commit
 .env
 msmtprc
