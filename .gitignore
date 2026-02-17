@@ -1,0 +1,23 @@
+# Build output
+bin/
+obj/
+/src/**/publish/
+
+# IDE
+.vs/
+.vscode/
+*.user
+*.suo
+
+# Secrets - NEVER commit
+.env
+msmtprc
+alexa-dotfiles/
+postfix/sasl/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Playwright browsers (installed at build time)
+playwright-browsers/
