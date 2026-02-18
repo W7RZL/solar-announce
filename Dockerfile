@@ -12,7 +12,7 @@ RUN /app/SolarAnnounce.dll install --with-deps chromium 2>/dev/null; \
     exit 0
 
 # Stage 2: Runtime
-FROM mcr.microsoft.com/dotnet/runtime:10.0
+FROM mcr.microsoft.com/dotnet/aspnet:10.0
 WORKDIR /app
 
 # Playwright Chromium system dependencies
@@ -40,4 +40,6 @@ COPY --from=build /app .
 COPY --from=build /root/.cache/ms-playwright /root/.cache/ms-playwright
 
 ENV TZ=America/Los_Angeles
+ENV ASPNETCORE_URLS=http://+:8117
+EXPOSE 8117/tcp
 ENTRYPOINT ["dotnet", "SolarAnnounce.dll"]

@@ -4,3 +4,5 @@ services:
     env_file: .env
     restart: unless-stopped
     container_name: solar-announce
+    ports:
+      - "8117:8117"

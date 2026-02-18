@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Solar-announce is a Dockerized home automation app that monitors a residential Tigo Energy solar system. Each day at sunset it scrapes production data from Tigo's web portal, announces the result via Home Assistant TTS, and emails a daily report with a chart screenshot to family members.
+Solar-announce is a Dockerized ASP.NET Core Web API that monitors a residential Tigo Energy solar system. When triggered via HTTP, it scrapes production data from Tigo's web portal and optionally emails a daily report with a chart screenshot. Home Assistant handles scheduling (sunset automation) and TTS announcements natively.
 
 ## Build & Run
 
@@ -25,50 +25,53 @@ dotnet test tests/SolarAnnounce.Tests/
 dotnet test tests/SolarAnnounce.Tests/ --filter "FullyQualifiedName~TestClassName.TestMethodName"
 ```
 
+## API
+
+The service listens on port 8117.
+
+### `GET /solarproduction`
+
+Scrapes today's solar production from the Tigo portal.
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `email` | bool | `false` | Send email report with chart screenshot |
+
+**Response**: Plain text energy string (e.g. `12.71kWh`)
+
+```bash
+# Scrape only
+curl http://localhost:8117/solarproduction
+
+# Scrape and email
+curl "http://localhost:8117/solarproduction?email=true"
+```
+
 ## Configuration
 
 All configuration is via environment variables. Copy `.env.example` to `.env` and fill in real values. The `.env` file is gitignored — never commit secrets.
 
-### Run Modes
-
-Set `RUN_MODE` env var to control execution:
-- `normal` (default) — wait for sunset, scrape→announce→email, wait for sunrise, repeat forever
-- `run-now` — skip waits, scrape→announce→email once, then exit
-- `dry-run` — skip waits, scrape once, log what would happen (no HA call, no email), then exit
-
-Both `run-now` and `dry-run` also skip the 60-second startup delay.
-
 ## Architecture
 
 ### Execution Flow
-1. Container starts → `dotnet SolarAnnounce.dll`
-2. Serilog + DI initialization, Playwright browser install
-3. Main loop:
-   a. `SolarScheduler.WaitForSunsetAsync()` — CoordinateSharp calculates sunset, sleeps until then
-   b. `TigoScraper.GetDailyReportAsync()` — Playwright scrapes Tigo portal, returns SolarReport
-   c. `HomeAssistantClient.AnnounceSolarProductionAsync()` — TTS via HA REST API
-   d. `EmailReporter.SendDailyReportAsync()` — MailKit SMTP with chart attachment
-   e. `SolarScheduler.WaitForSunriseAsync()` — sleeps until sunrise
-   f. Repeat
+1. Container starts → ASP.NET Core Web API on port 8117
+2. Home Assistant automation sends `GET /solarproduction?email=true` at sunset
+3. `TigoScraper.GetDailyReportAsync()` — Playwright scrapes Tigo portal, returns SolarReport
+4. If `email=true`: `EmailReporter.SendDailyReportAsync()` — MailKit SMTP with chart attachment
+5. Returns energy string as plain text
 
 ### Key Services
 
 | Service | File | Purpose |
 |---------|------|---------|
 | `TigoScraper` | `src/SolarAnnounce/Services/TigoScraper.cs` | Playwright headless scraper for Tigo portal |
-| `HomeAssistantClient` | `src/SolarAnnounce/Services/HomeAssistantClient.cs` | HA REST API for TTS announcements |
 | `EmailReporter` | `src/SolarAnnounce/Services/EmailReporter.cs` | MailKit SMTP email with chart attachment |
-| `SolarScheduler` | `src/SolarAnnounce/Services/SolarScheduler.cs` | Sunrise/sunset calculation via CoordinateSharp |
 
 ### NuGet Dependencies
 - **Microsoft.Playwright** — headless browser automation for Tigo portal
 - **MailKit** — SMTP email
-- **CoordinateSharp** — sunrise/sunset calculation
-- **Serilog** — structured logging (console sink, Loki-ready)
-- **Microsoft.Extensions.DependencyInjection** — DI container
-- **Microsoft.Extensions.Http** — IHttpClientFactory for Home Assistant API
+- **Serilog / Serilog.AspNetCore** — structured logging (console sink)
 
 ### External Integrations
 - **Tigo Energy portal** (smart.tigoenergy.com) — scraped via Playwright; public share URL uses `/p/{name}/fleet/system/charts/index` path (changed from `/p/{name}/system/charts` in ~2025). The page is a Vue SPA — selectors must wait for Vue to render after `NetworkIdle`.
-- **Home Assistant** — TTS announcements via REST API
 - **iCloud SMTP** — email relay for daily reports

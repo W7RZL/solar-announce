@@ -1,39 +1,36 @@
 # Solar Announce
 
-A Dockerized home automation app that monitors a residential Tigo Energy solar system. Each day at sunset it scrapes production data from the Tigo web portal, announces the result via Home Assistant TTS, and emails a daily report with a chart screenshot.
+A Dockerized ASP.NET Core Web API that monitors a residential Tigo Energy solar system. When triggered via HTTP (typically by a Home Assistant automation at sunset), it scrapes production data from the Tigo web portal and optionally emails a daily report with a chart screenshot.
 
 ## Quick Start
 
 ```bash
 # 1. Copy and fill in your configuration
 cp .env.example .env
-# Edit .env with your Tigo portal URL, Home Assistant details, SMTP credentials, etc.
+# Edit .env with your Tigo portal URL and SMTP credentials
 
 # 2. Build and run
 docker-compose up --build
 ```
 
-## Run Modes
+## API
 
-Set the `RUN_MODE` environment variable to control execution:
+The service listens on port 8117.
 
-| Mode | Behavior |
-|------|----------|
-| `normal` (default) | Wait for sunset, scrape → announce → email, wait for sunrise, repeat forever |
-| `run-now` | Scrape → announce → email once, then exit |
-| `dry-run` | Scrape once, log what would happen (no HA call, no email), then exit |
+### `GET /solarproduction`
 
-Both `run-now` and `dry-run` skip the 60-second startup delay and all sunset/sunrise waits.
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `email` | bool | `false` | Send email report with chart screenshot |
+
+Returns plain text energy string (e.g. `12.71kWh`).
 
 ```bash
-# Test scraping without side effects
-docker run --rm --env-file .env -e RUN_MODE=dry-run solar-announce
+# Scrape only
+curl http://localhost:8117/solarproduction
 
-# Run the full pipeline once and exit
-docker run --rm --env-file .env -e RUN_MODE=run-now solar-announce
-
-# Normal operation (default)
-docker-compose up --build
+# Scrape and email report
+curl "http://localhost:8117/solarproduction?email=true"
 ```
 
 ## Configuration
@@ -43,28 +40,19 @@ All configuration is via environment variables. Copy `.env.example` to `.env` an
 | Variable | Required | Description |
 |----------|----------|-------------|
 | `TIGO_PORTAL_URL` | Yes | Public share URL for your Tigo system's charts page |
-| `HA_BASE_URL` | Yes | Home Assistant API base URL (e.g. `http://ha:8123/api`) |
-| `HA_API_KEY` | Yes | Home Assistant long-lived access token |
-| `HA_TTS_ENTITIES` | Yes | Comma-separated media player entity IDs for TTS |
 | `SMTP_HOST` | Yes | SMTP server hostname |
 | `SMTP_PORT` | No | SMTP port (default: 587) |
 | `SMTP_USER` | Yes | SMTP username |
 | `SMTP_PASSWORD` | Yes | SMTP password / app-specific password |
 | `EMAIL_FROM` | Yes | Sender email address |
 | `EMAIL_RECIPIENTS` | Yes | Comma-separated recipient email addresses |
-| `SOLAR_LATITUDE` | Yes | Latitude for sunrise/sunset calculation |
-| `SOLAR_LONGITUDE` | Yes | Longitude for sunrise/sunset calculation |
-| `SOLAR_SUNSET_OFFSET` | No | Hours offset from sunset to trigger scrape (default: -1.5) |
-| `RUN_MODE` | No | `normal`, `run-now`, or `dry-run` (default: `normal`) |
 
 ## How It Works
 
-1. Container starts and installs Playwright Chromium
-2. Waits for sunset (calculated via CoordinateSharp for your location)
-3. Scrapes daily production data from the Tigo Energy portal using Playwright
-4. Announces the result on Home Assistant media players via TTS
-5. Emails a daily report with chart screenshot via SMTP
-6. Waits for sunrise, then repeats
+1. Home Assistant automation triggers `GET /solarproduction?email=true` at sunset
+2. Playwright scrapes daily production data from the Tigo Energy portal
+3. Returns the energy value as plain text (HA can use this for TTS)
+4. If `email=true`, sends a report with chart screenshot via SMTP
 
 ## Development
 

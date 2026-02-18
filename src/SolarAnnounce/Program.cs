@@ -1,6 +1,5 @@
-using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.DependencyInjection;
 using Serilog;
+using SolarAnnounce.Models;
 using SolarAnnounce.Services;
 
 Log.Logger = new LoggerConfiguration()
@@ -10,120 +9,60 @@ Log.Logger = new LoggerConfiguration()
 
 try
 {
-    Log.Information("SolarAnnounce starting");
+    var builder = WebApplication.CreateBuilder(args);
+    builder.Host.UseSerilog();
 
-    var config = new ConfigurationBuilder()
-        .AddEnvironmentVariables()
-        .Build();
-
-    // Read configuration
-    var tigoUrl = config["TIGO_PORTAL_URL"]
+    var tigoUrl = builder.Configuration["TIGO_PORTAL_URL"]
         ?? throw new InvalidOperationException("TIGO_PORTAL_URL is required");
-    var haBaseUrl = config["HA_BASE_URL"]
-        ?? throw new InvalidOperationException("HA_BASE_URL is required");
-    var haApiKey = config["HA_API_KEY"]
-        ?? throw new InvalidOperationException("HA_API_KEY is required");
-    var haEntities = (config["HA_TTS_ENTITIES"]
-        ?? throw new InvalidOperationException("HA_TTS_ENTITIES is required"))
-        .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-    var smtpHost = config["SMTP_HOST"]
+    var smtpHost = builder.Configuration["SMTP_HOST"]
         ?? throw new InvalidOperationException("SMTP_HOST is required");
-    var smtpPort = int.Parse(config["SMTP_PORT"] ?? "587");
-    var smtpUser = config["SMTP_USER"]
+    var smtpPort = int.Parse(builder.Configuration["SMTP_PORT"] ?? "587");
+    var smtpUser = builder.Configuration["SMTP_USER"]
         ?? throw new InvalidOperationException("SMTP_USER is required");
-    var smtpPassword = config["SMTP_PASSWORD"]
+    var smtpPassword = builder.Configuration["SMTP_PASSWORD"]
         ?? throw new InvalidOperationException("SMTP_PASSWORD is required");
-    var emailFrom = config["EMAIL_FROM"]
+    var emailFrom = builder.Configuration["EMAIL_FROM"]
         ?? throw new InvalidOperationException("EMAIL_FROM is required");
-    var emailRecipients = (config["EMAIL_RECIPIENTS"]
+    var emailRecipients = (builder.Configuration["EMAIL_RECIPIENTS"]
         ?? throw new InvalidOperationException("EMAIL_RECIPIENTS is required"))
         .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-    var latitude = double.Parse(config["SOLAR_LATITUDE"]
-        ?? throw new InvalidOperationException("SOLAR_LATITUDE is required"));
-    var longitude = double.Parse(config["SOLAR_LONGITUDE"]
-        ?? throw new InvalidOperationException("SOLAR_LONGITUDE is required"));
-    var sunsetOffset = double.Parse(config["SOLAR_SUNSET_OFFSET"] ?? "-1.5");
-    var runMode = (config["RUN_MODE"] ?? "normal").ToLowerInvariant();
 
-    if (runMode is not "normal" and not "run-now" and not "dry-run")
-        throw new InvalidOperationException($"Invalid RUN_MODE '{runMode}'. Must be normal, run-now, or dry-run.");
-
-    Log.Information("Run mode: {RunMode}", runMode);
-
-    // Register services
-    var services = new ServiceCollection();
-    services.AddHttpClient("HomeAssistant");
-    services.AddSingleton<ISolarScheduler>(new SolarScheduler(latitude, longitude, sunsetOffset));
-    services.AddSingleton<ITigoScraper>(new TigoScraper(tigoUrl));
-    services.AddSingleton<IHomeAssistantClient>(sp =>
-        new HomeAssistantClient(sp.GetRequiredService<IHttpClientFactory>(), haBaseUrl, haApiKey, haEntities));
-    services.AddSingleton<IEmailReporter>(
+    builder.Services.AddTransient<ITigoScraper>(_ => new TigoScraper(tigoUrl));
+    builder.Services.AddTransient<IEmailReporter>(_ =>
         new EmailReporter(smtpHost, smtpPort, smtpUser, smtpPassword, emailFrom, emailRecipients));
 
-    var provider = services.BuildServiceProvider();
-    var scheduler = provider.GetRequiredService<ISolarScheduler>();
-    var scraper = provider.GetRequiredService<ITigoScraper>();
-    var homeAssistant = provider.GetRequiredService<IHomeAssistantClient>();
-    var emailReporter = provider.GetRequiredService<IEmailReporter>();
+    var app = builder.Build();
 
-    if (runMode == "normal")
+    app.MapGet("/solarproduction", async (
+        ITigoScraper scraper, IEmailReporter emailReporter,
+        bool email = false, CancellationToken cancellationToken = default) =>
     {
-        Log.Information("Waiting 60 seconds for startup...");
-        await Task.Delay(TimeSpan.FromSeconds(60));
-    }
+        Log.Information("Solar production requested (email={Email})", email);
 
-    // Main loop
-    while (true)
-    {
-        if (runMode == "normal")
-            await scheduler.WaitForSunsetAsync();
-
+        SolarReport report;
         try
         {
-            Log.Information("Scraping Tigo portal...");
-            var report = await scraper.GetDailyReportAsync();
-            Log.Information("Tigo reports: {DailyEnergy}", report.DailyEnergy);
-
-            if (runMode == "dry-run")
-            {
-                Log.Information("[DRY-RUN] Would announce via Home Assistant");
-                Log.Information("[DRY-RUN] Would email report to {Recipients}", string.Join(", ", emailRecipients));
-            }
-            else
-            {
-                try
-                {
-                    await homeAssistant.AnnounceSolarProductionAsync(report);
-                }
-                catch (Exception ex)
-                {
-                    Log.Error(ex, "Home Assistant announcement failed");
-                }
-
-                try
-                {
-                    await emailReporter.SendDailyReportAsync(report);
-                }
-                catch (Exception ex)
-                {
-                    Log.Error(ex, "Email report failed");
-                }
-            }
+            report = await scraper.GetDailyReportAsync(cancellationToken);
         }
         catch (Exception ex)
         {
             Log.Error(ex, "Scraping failed");
+            return Results.Problem("Scraping failed", statusCode: 500);
         }
 
-        if (runMode != "normal")
+        Log.Information("Production: {Energy}", report.DailyEnergy);
+
+        if (email)
         {
-            Log.Information("Single-run mode complete, exiting");
-            break;
+            try { await emailReporter.SendDailyReportAsync(report, cancellationToken); }
+            catch (Exception ex) { Log.Error(ex, "Email report failed"); }
         }
 
-        await scheduler.WaitForSunriseAsync();
-    }
+        return Results.Text(report.DailyEnergy);
+    });
 
+    Log.Information("SolarAnnounce starting on port 8117");
+    app.Run();
     return 0;
 }
 catch (Exception ex)
