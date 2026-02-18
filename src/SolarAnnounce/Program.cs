@@ -66,10 +66,6 @@ try
     var homeAssistant = provider.GetRequiredService<IHomeAssistantClient>();
     var emailReporter = provider.GetRequiredService<IEmailReporter>();
 
-    // Install Playwright browsers
-    Log.Information("Ensuring Playwright browsers are installed");
-    Microsoft.Playwright.Program.Main(["install", "--with-deps", "chromium"]);
-
     if (runMode == "normal")
     {
         Log.Information("Waiting 60 seconds for startup...");
