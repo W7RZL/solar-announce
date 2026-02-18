@@ -47,7 +47,7 @@ try
         catch (Exception ex)
         {
             Log.Error(ex, "Scraping failed");
-            return Results.Problem("Scraping failed", statusCode: 500);
+            return Results.Text("unobtainable.");
         }
 
         Log.Information("Production: {Energy}", report.DailyEnergy);
