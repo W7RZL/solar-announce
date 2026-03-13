@@ -19,7 +19,7 @@
 
 **Step 1: Initialize git repo**
 
-Run: `cd /Users/kmills/containers/solar-announce && git init`
+Run: `git init` (from the project root)
 
 **Step 2: Create .gitignore**
 

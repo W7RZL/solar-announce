@@ -12,11 +12,12 @@ obj/
 # Claude Code local settings
 .claude/settings.local.json
 
-# Secrets - NEVER commit
+# Secrets or sensitive files - NEVER commit
 .env
 msmtprc
 alexa-dotfiles/
 postfix/sasl/
+LOCAL.md
 
 # OS
 .DS_Store
