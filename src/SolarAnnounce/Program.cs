@@ -163,6 +163,7 @@ static async Task<SolarReport> FetchHaReportAsync(
     if (focus)
     {
         (firstHour, lastHour) = ComputeFocusBounds(stats, haOptions.Timezone);
+        Log.Information("Focus bounds: [{First}, {Last}]", firstHour, lastHour);
     }
 
     var chartPng = renderer.RenderDailyChart(stats, chartOptions, firstHour, lastHour);
@@ -171,11 +172,19 @@ static async Task<SolarReport> FetchHaReportAsync(
 
 /// <summary>
 /// Derives the X-axis window for the "focus" chart view:
-///   first hour  = max(0, first_nonzero_solar_hour - 1)   — one hour before sunrise
+///   first hour  = max(0, first_meaningful_solar_hour - 1)   — one hour before sunrise
 ///   last hour   = if stats.LocalDate is today, the current local hour
-///                 else min(23, last_nonzero_solar_hour + 1)   — one hour after sunset
-/// When the day has no solar data at all (bad weather, outage, middle of the night
-/// before sunrise), falls back to a reasonable default of 0–23.
+///                 else min(23, last_meaningful_solar_hour + 1)   — one hour after sunset
+///
+/// "Meaningful" means the bucket's Kwh exceeds a noise threshold. Solar-monitoring
+/// integrations (like pwrview) report small non-zero values at night from
+/// inverter standby, parasitic loads, and sensor floor noise — typically 5-30 Wh
+/// per hour. A naive `> 0` test would make the focus window collapse to 0-23 on
+/// every day. The threshold is 2% of the daily peak, floored at 50 Wh for low-peak
+/// rainy days.
+///
+/// When the day has no meaningful solar data at all (before sunrise, or total
+/// outage), falls back to a reasonable default of 0-23.
 /// </summary>
 static (int firstHour, int lastHour) ComputeFocusBounds(HaStatisticsResult stats, string timezone)
 {
@@ -184,11 +193,16 @@ static (int firstHour, int lastHour) ComputeFocusBounds(HaStatisticsResult stats
     var todayLocal = DateOnly.FromDateTime(nowLocal.DateTime);
     var isToday = stats.LocalDate == todayLocal;
 
-    // First nonzero solar hour
+    var peakSolar = stats.SolarProduction.Count > 0
+        ? stats.SolarProduction.Max(b => b.Kwh)
+        : 0.0;
+    var threshold = Math.Max(0.05, peakSolar * 0.02);
+
+    // First meaningful solar hour
     var firstSolar = -1;
     foreach (var bucket in stats.SolarProduction)
     {
-        if (bucket.Kwh > 0)
+        if (bucket.Kwh > threshold)
         {
             firstSolar = bucket.HourStart.Hour;
             break;
@@ -204,11 +218,11 @@ static (int firstHour, int lastHour) ComputeFocusBounds(HaStatisticsResult stats
     }
     else
     {
-        // Walk the solar buckets in reverse to find the last nonzero one
+        // Walk the solar buckets in reverse to find the last meaningful one
         var lastSolar = -1;
         for (var i = stats.SolarProduction.Count - 1; i >= 0; i--)
         {
-            if (stats.SolarProduction[i].Kwh > 0)
+            if (stats.SolarProduction[i].Kwh > threshold)
             {
                 lastSolar = stats.SolarProduction[i].HourStart.Hour;
                 break;
