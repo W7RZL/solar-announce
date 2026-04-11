@@ -25,19 +25,17 @@ All configuration is via environment variables. Copy `.env.example` to `.env` an
 
 | Variable | Required | Description |
 |----------|----------|-------------|
-| `DATA_SOURCE` | Yes | `ha` for the Home Assistant path; `tigo` for the legacy Tigo scraper |
-| `HA_URL` | When `ha` | Base HTTP URL of your HA instance |
-| `HA_TOKEN` | When `ha` | Long-lived access token |
-| `HA_SENSOR_SOLAR` | When `ha` | Entity ID of your solar production `total_increasing` sensor |
-| `HA_SENSOR_GRID_IMPORT` | When `ha` | Entity ID of your grid import `total_increasing` sensor |
-| `HA_SENSOR_GRID_EXPORT` | When `ha` | Entity ID of your grid export `total_increasing` sensor |
-| `HA_SENSOR_CO2_INTENSITY` | No | Optional. Entity ID of the fossil-fuel-percentage sensor from a CO₂-signal integration (typically `sensor.electricity_maps_grid_fossil_fuel_percentage`). When set, the daily email includes a `Low-carbon: X.XkWh` line matching HA's Energy dashboard. |
+| `HA_URL` | Yes | Base HTTP URL of your HA instance |
+| `HA_TOKEN` | Yes | Long-lived access token |
+| `HA_SENSOR_SOLAR` | Yes | Entity ID of your solar production `total_increasing` sensor |
+| `HA_SENSOR_GRID_IMPORT` | Yes | Entity ID of your grid import `total_increasing` sensor |
+| `HA_SENSOR_GRID_EXPORT` | Yes | Entity ID of your grid export `total_increasing` sensor |
+| `HA_SENSOR_CO2_INTENSITY` | No | Optional. Entity ID of the fossil-fuel-percentage sensor from a CO₂-signal integration (typically `sensor.electricity_maps_grid_fossil_fuel_percentage`). When set, the daily email includes a `Low-carbon grid energy consumed: X.XkWh` line matching HA's Energy dashboard. |
 | `TZ` | Yes | IANA timezone (e.g. `America/Los_Angeles`). Used for both process TZ and "today" boundary calculation. |
 | `CHART_Y_AXIS_MAX_KWH` | No | Fixed Y-axis max. Default: 8 |
 | `CHART_Y_AXIS_MIN_KWH` | No | Fixed Y-axis min. Default: -8 |
 | `CHART_WIDTH_PIXELS` | No | Chart PNG width. Default: 1200 |
 | `CHART_HEIGHT_PIXELS` | No | Chart PNG height. Default: 500 |
-| `TIGO_PORTAL_URL` | When `tigo` | Legacy — scheduled for removal |
 | `SMTP_HOST` | Yes | SMTP server hostname |
 | `SMTP_PORT` | No | SMTP port (default: 587) |
 | `SMTP_USER` | Yes | SMTP username |

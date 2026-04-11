@@ -13,7 +13,7 @@ try
     var builder = WebApplication.CreateBuilder(args);
     builder.Host.UseSerilog();
 
-    // --- Config: SMTP (shared by both data sources) ---
+    // --- Config: SMTP ---
     var smtpOptions = new SmtpOptions(
         Host: Required(builder.Configuration, "SMTP_HOST"),
         Port: int.Parse(builder.Configuration["SMTP_PORT"] ?? "587"),
@@ -26,45 +26,28 @@ try
     builder.Services.AddTransient<IEmailReporter>(sp =>
         new EmailReporter(sp.GetRequiredService<SmtpOptions>()));
 
-    // --- Config: data source selection ---
-    var dataSource = (builder.Configuration["DATA_SOURCE"] ?? "tigo").ToLowerInvariant();
-
-    if (dataSource == "tigo")
-    {
-        var tigoUrl = Required(builder.Configuration, "TIGO_PORTAL_URL");
-        builder.Services.AddTransient<ITigoScraper>(_ => new TigoScraper(tigoUrl));
-    }
-    else if (dataSource == "ha")
-    {
-        var tz = Required(builder.Configuration, "TZ");
-        var haOptions = new HaClientOptions(
-            Url: Required(builder.Configuration, "HA_URL"),
-            Token: Required(builder.Configuration, "HA_TOKEN"),
-            SolarSensor: Required(builder.Configuration, "HA_SENSOR_SOLAR"),
-            GridImportSensor: Required(builder.Configuration, "HA_SENSOR_GRID_IMPORT"),
-            GridExportSensor: Required(builder.Configuration, "HA_SENSOR_GRID_EXPORT"),
-            Timezone: tz,
-            CO2IntensitySensor: builder.Configuration["HA_SENSOR_CO2_INTENSITY"]);
-        var chartOptions = new ChartOptions(
-            YAxisMinKwh: double.Parse(builder.Configuration["CHART_Y_AXIS_MIN_KWH"] ?? "-8"),
-            YAxisMaxKwh: double.Parse(builder.Configuration["CHART_Y_AXIS_MAX_KWH"] ?? "8"),
-            WidthPixels: int.Parse(builder.Configuration["CHART_WIDTH_PIXELS"] ?? "1200"),
-            HeightPixels: int.Parse(builder.Configuration["CHART_HEIGHT_PIXELS"] ?? "500"));
-
-        builder.Services.AddSingleton(haOptions);
-        builder.Services.AddSingleton(chartOptions);
-        builder.Services.AddTransient<IHaStatisticsClient>(sp =>
-            new HaStatisticsClient(
-                sp.GetRequiredService<HaClientOptions>(),
-                sp.GetRequiredService<ILogger<HaStatisticsClient>>()));
-        builder.Services.AddTransient<IChartRenderer>(sp =>
-            new ChartRenderer(sp.GetRequiredService<ILogger<ChartRenderer>>()));
-    }
-    else
-    {
-        throw new InvalidOperationException(
-            $"Unknown DATA_SOURCE '{dataSource}'. Valid values: 'tigo', 'ha'.");
-    }
+    // --- Config: Home Assistant ---
+    var haOptions = new HaClientOptions(
+        Url: Required(builder.Configuration, "HA_URL"),
+        Token: Required(builder.Configuration, "HA_TOKEN"),
+        SolarSensor: Required(builder.Configuration, "HA_SENSOR_SOLAR"),
+        GridImportSensor: Required(builder.Configuration, "HA_SENSOR_GRID_IMPORT"),
+        GridExportSensor: Required(builder.Configuration, "HA_SENSOR_GRID_EXPORT"),
+        Timezone: Required(builder.Configuration, "TZ"),
+        CO2IntensitySensor: builder.Configuration["HA_SENSOR_CO2_INTENSITY"]);
+    var chartOptions = new ChartOptions(
+        YAxisMinKwh: double.Parse(builder.Configuration["CHART_Y_AXIS_MIN_KWH"] ?? "-8"),
+        YAxisMaxKwh: double.Parse(builder.Configuration["CHART_Y_AXIS_MAX_KWH"] ?? "8"),
+        WidthPixels: int.Parse(builder.Configuration["CHART_WIDTH_PIXELS"] ?? "1200"),
+        HeightPixels: int.Parse(builder.Configuration["CHART_HEIGHT_PIXELS"] ?? "500"));
+    builder.Services.AddSingleton(haOptions);
+    builder.Services.AddSingleton(chartOptions);
+    builder.Services.AddTransient<IHaStatisticsClient>(sp =>
+        new HaStatisticsClient(
+            sp.GetRequiredService<HaClientOptions>(),
+            sp.GetRequiredService<ILogger<HaStatisticsClient>>()));
+    builder.Services.AddTransient<IChartRenderer>(sp =>
+        new ChartRenderer(sp.GetRequiredService<ILogger<ChartRenderer>>()));
 
     var app = builder.Build();
 
@@ -91,22 +74,17 @@ try
         }
 
         Log.Information(
-            "Solar production requested (email={Email}, source={Source}, date={Date}, focus={Focus})",
-            email, dataSource, targetDate?.ToString("yyyy-MM-dd") ?? "today", focus);
+            "Solar production requested (email={Email}, date={Date}, focus={Focus})",
+            email, targetDate?.ToString("yyyy-MM-dd") ?? "today", focus);
 
         SolarReport report;
         try
         {
-            report = dataSource switch
-            {
-                "tigo" => await FetchTigoReportAsync(sp, cancellationToken),
-                "ha" => await FetchHaReportAsync(sp, targetDate, focus, cancellationToken),
-                _ => throw new InvalidOperationException("unreachable"),
-            };
+            report = await FetchHaReportAsync(sp, targetDate, focus, cancellationToken);
         }
         catch (Exception ex)
         {
-            Log.Error(ex, "Data fetch failed (source={Source})", dataSource);
+            Log.Error(ex, "HA statistics fetch failed");
             return Results.Text("unobtainable.");
         }
 
@@ -121,7 +99,7 @@ try
         return Results.Text(report.DailyEnergy);
     });
 
-    Log.Information("SolarAnnounce starting on port 8117 (DATA_SOURCE={Source})", dataSource);
+    Log.Information("SolarAnnounce starting on port 8117");
     app.Run();
     return 0;
 }
@@ -137,12 +115,6 @@ finally
 
 static string Required(IConfiguration config, string key) =>
     config[key] ?? throw new InvalidOperationException($"{key} is required");
-
-static async Task<SolarReport> FetchTigoReportAsync(IServiceProvider sp, CancellationToken ct)
-{
-    var scraper = sp.GetRequiredService<ITigoScraper>();
-    return await scraper.GetDailyReportAsync(ct);
-}
 
 static async Task<SolarReport> FetchHaReportAsync(
     IServiceProvider sp,
