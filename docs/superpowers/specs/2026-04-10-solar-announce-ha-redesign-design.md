@@ -107,7 +107,11 @@ public record ChartOptions(
     int HeightPixels);
 ```
 
+(Section 6.3 is the canonical definition of the options records — this snippet is illustrative.)
+
 **Responsibilities:** use ScottPlot to draw a 24-hour bar chart. Positive axis shows stacked solar production (orange) and grid import (blue); negative axis shows grid export (purple). Fixed Y-axis bounds from `ChartOptions`. Light-mode theme (white background, dark axes and text) for email rendering. Legend at the bottom. Title in the form `"Solar Production for Friday April 10"`. Returns PNG bytes.
+
+When a bucket value falls outside the fixed Y-axis bounds (e.g., a rare peak solar hour exceeding `YAxisMaxKwh`), the bar is drawn clipped to the bound and a WARNING is logged including the bucket timestamp and value. The renderer never auto-rescales — that would defeat the purpose of the fixed axis.
 
 **Owns:** all visual decisions — colors, fonts, sizing, legend placement, title formatting, axis config, ScottPlot API usage.
 
@@ -118,18 +122,15 @@ public record ChartOptions(
 Unchanged except for the new report shape.
 
 ```csharp
-public record SolarReport(string DailyEnergy, DateOnly ReportDate, byte[]? ChartPng)
-{
-    public bool HasProduction => !DailyEnergy.StartsWith("0");
-}
+public record SolarReport(string DailyEnergy, DateOnly ReportDate, byte[]? ChartPng);
 ```
 
 Changes from the current `SolarReport`:
 - `ChartScreenshot` renamed to `ChartPng`
 - `ReportDate` changes from `DateTime` to `DateOnly` (time-of-day no longer relevant)
-- `HasProduction` semantics unchanged
+- **`HasProduction` is removed.** It existed in the old design as a "did Tigo return anything?" heuristic gating the chart attachment. In the new design the chart is always rendered when we have a successful HA fetch — even a zero-production day (bad weather, outage, system offline) has meaningful grid import/export data worth showing. `EmailReporter.BuildMessage` always attaches the chart PNG when `ChartPng` is non-null.
 
-`EmailReporter.BuildMessage` and `SendDailyReportAsync` stay structurally the same. MailKit, STARTTLS, SMTP env vars, subject format (`"Solar Production for {date:dddd MMMM dd}"`) — all unchanged.
+`EmailReporter.SendDailyReportAsync` stays structurally the same. MailKit, STARTTLS, SMTP env vars, subject format (`"Solar Production for {date:dddd MMMM dd}"`) — all unchanged. Only `BuildMessage` loses its `HasProduction` check.
 
 ### 4.4 `Program.cs` — composition root
 
@@ -161,19 +162,24 @@ End-to-end walkthrough of `GET /solarproduction?email=true`.
 
 ### 5.1 Time range calculation
 
-`HaStatisticsClient` computes the "today" window in the configured local timezone:
+`HaStatisticsClient` computes the "today" window in the configured local timezone. The midnight instant must be derived through the timezone, not by reusing `nowLocal.Offset` — on a DST transition day the current-moment offset and the midnight offset may differ, which would otherwise yield the wrong instant.
 
 ```csharp
-var tz = TimeZoneInfo.FindSystemTimeZoneById(options.Timezone);
-var nowLocal = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, tz);
-var startLocal = new DateTimeOffset(
-    nowLocal.Year, nowLocal.Month, nowLocal.Day,
-    0, 0, 0, nowLocal.Offset);          // midnight today, local
-var endLocal = nowLocal;                 // now, local
+var tz        = TimeZoneInfo.FindSystemTimeZoneById(options.Timezone);
+var utcNow    = DateTimeOffset.UtcNow;
+var nowLocal  = TimeZoneInfo.ConvertTime(utcNow, tz);
 var localDate = DateOnly.FromDateTime(nowLocal.DateTime);
+
+// Midnight local today — offset comes from the tz at *that* instant,
+// not from nowLocal.Offset, to survive DST transitions.
+var midnightUnspecified =
+    new DateTime(localDate.Year, localDate.Month, localDate.Day, 0, 0, 0, DateTimeKind.Unspecified);
+var startUtc = TimeZoneInfo.ConvertTimeToUtc(midnightUnspecified, tz);
+var startLocal = new DateTimeOffset(startUtc).ToOffset(tz.GetUtcOffset(startUtc));
+var endLocal   = nowLocal;
 ```
 
-Both `startLocal` and `endLocal` serialize as ISO-8601 with offset. HA's statistics engine is timezone-aware and will bucket correctly.
+Both `startLocal` and `endLocal` serialize as ISO-8601 with offset. HA's statistics engine is timezone-aware and buckets correctly given those instants.
 
 ### 5.2 WebSocket handshake
 
@@ -210,7 +216,7 @@ One request covers all three sensors:
 
 HA responds with per-entity arrays of bucket objects containing `start`, `end`, and `change` (or `sum`) fields.
 
-**Compatibility detail — `change` vs `sum`:** For `total_increasing` sensors, HA's `"sum"` type returns the *cumulative* lifetime sum at each bucket boundary, so per-bucket deltas must be computed client-side (`delta[i] = sum[i] - sum[i-1]`, with the first bucket anchored against HA's `last_reset` value). Recent HA versions also support `"change"`, which returns the per-bucket delta directly. The client will prefer `"change"` and fall back to `"sum"` + manual delta math if the server rejects `"change"`. Unit tests cover both response shapes.
+**Compatibility detail — `change` vs `sum`:** Recent HA versions accept `"types": ["change"]`, which returns the per-bucket delta directly — this is the preferred path. Older HA versions ignore the `types` field entirely and always return the full set of statistic types (`mean`, `min`, `max`, `last_reset`, `state`, `sum`); in that case the client uses the `sum` field and computes per-bucket deltas itself. Because `sum` is cumulative, computing the *first* bucket's delta requires one anchor value from *before* the requested window. The client handles this by requesting one extra prior bucket (e.g., `start_time` set to one hour before local midnight), computing deltas across the extended range, and discarding the first bucket after the math. This is more robust than relying on `last_reset`, which is not guaranteed to align with midnight for `total_increasing` sensors. Unit tests cover both the `"change"` happy path and the `"sum"` fallback including the anchor-bucket handling.
 
 ### 5.4 Response normalization
 
@@ -255,7 +261,11 @@ HA_SENSOR_SOLAR=sensor.your_solar_production_energy
 HA_SENSOR_GRID_IMPORT=sensor.your_grid_import_energy
 HA_SENSOR_GRID_EXPORT=sensor.your_grid_export_energy
 
-# --- Timezone (used for "today" boundary calculation) ---
+# --- Timezone ---
+# Single source of truth: TZ is both the process-level timezone (honored by
+# the .NET runtime / tzdata) AND the value the HA client uses for its
+# "today" boundary calculation. HaClientOptions.Timezone is populated from TZ
+# during DI setup — there is no separate HA_TIMEZONE variable.
 TZ=Your/Timezone
 
 # --- Chart bounds (kWh per hour) ---
@@ -312,14 +322,14 @@ One user-visible error mode: `"unobtainable."` as the plain-text response. HA's 
 | HA WebSocket connect fails (unreachable, DNS, refused) | Endpoint handler | ERROR | `"unobtainable."` | No |
 | HA auth rejected | Endpoint handler | ERROR | `"unobtainable."` | No |
 | HA returns `success: false` or unknown entity | Endpoint handler | ERROR | `"unobtainable."` | No |
-| HA returns empty buckets (called near midnight) | *(not an error)* | INFO | `"0.00kWh"` | Yes (if requested) |
+| HA returns empty buckets (called near midnight) | *(not an error)* | INFO | `"0.00kWh"` | Yes (if requested) — empty-bar chart attached |
 | Chart renderer throws (bug) | Endpoint handler | ERROR | `"unobtainable."` | No |
 | SMTP send fails | Endpoint handler | ERROR | `"{daily kWh}"` *(still returns data)* | No |
 | Client cancellation | ASP.NET pipeline | INFO | 499 | No |
 
 ### 7.2 Design choices worth naming
 
-1. **Empty result is not a failure.** If called at 00:01 local time, HA has no buckets yet; the service returns `"0.00kWh"` and (if requested) an email with empty bars. This matches the current code's behavior for zero-production days.
+1. **Empty result is not a failure.** If called at 00:01 local time, HA has no buckets yet; the service returns `"0.00kWh"` and (if requested) an email with an empty-bar chart attached. The chart is always attached on any successful HA fetch — there is no "zero production, skip the chart" special case (see Section 4.3 on the removal of `HasProduction`).
 2. **Email failure never fails the request.** SMTP outages do not affect the HTTP response. HA still gets the daily kWh string and the TTS announcement plays.
 
 ### 7.3 What is not implemented
