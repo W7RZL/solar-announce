@@ -82,7 +82,7 @@ public class HaStatisticsClientTests
         Timezone: "America/Los_Angeles");
 
     [Fact]
-    public async Task GetTodaysHourlyStatisticsAsync_HappyPath_ReturnsPopulatedResult()
+    public async Task GetHourlyStatisticsAsync_HappyPath_ReturnsPopulatedResult()
     {
         // Arrange: scripted transport — auth_required → auth → auth_ok → request → result
         var script = new List<ScriptEntry>
@@ -115,7 +115,7 @@ public class HaStatisticsClientTests
             NullLogger<HaStatisticsClient>.Instance);
 
         // Act
-        var result = await client.GetTodaysHourlyStatisticsAsync();
+        var result = await client.GetHourlyStatisticsAsync();
 
         // Assert
         Assert.Equal(20, result.SolarProduction.Count);
@@ -125,10 +125,42 @@ public class HaStatisticsClientTests
         var dailyTotal = result.SolarProduction.Sum(b => b.Kwh);
         Assert.Equal(26.54, dailyTotal, precision: 2);
         Assert.True(transport.Closed, "Client should close the transport after use");
+
+        // Bucket 0 in the Happy fixture is 2026-04-10 00:00 PDT (start=1775804400000 ms).
+        // Its Unix timestamp resolves to 2026-04-10 07:00 UTC. The client must
+        // re-project into local tz so .Hour returns 0, not 7 — otherwise the
+        // ChartRenderer's hour-indexed bucketing lands bars in the wrong slots.
+        Assert.Equal(0, result.SolarProduction[0].HourStart.Hour);
+        // Bucket 11 is 11:00 PDT (1775844000000 ms = 18:00 UTC). Must be hour 11 locally.
+        Assert.Equal(11, result.SolarProduction[11].HourStart.Hour);
     }
 
     [Fact]
-    public async Task GetTodaysHourlyStatisticsAsync_PartialDay_ReturnsOnlyAvailableBuckets()
+    public async Task GetHourlyStatisticsAsync_ExplicitDate_RoundtripsInResult()
+    {
+        var script = new List<ScriptEntry>
+        {
+            new ScriptEntry.InjectReceive("{\"type\":\"auth_required\"}"),
+            new ScriptEntry.ExpectSend(_ => { }),
+            new ScriptEntry.InjectReceive("{\"type\":\"auth_ok\"}"),
+            new ScriptEntry.ExpectSend(_ => { }),
+            new ScriptEntry.InjectReceive(LoadFixture("HaResponse_Happy.json")),
+        };
+        var client = new HaStatisticsClient(
+            () => new FakeHaWebSocketTransport(script),
+            TestOptions(),
+            NullLogger<HaStatisticsClient>.Instance);
+
+        var explicitDate = new DateOnly(2026, 4, 10);
+        var result = await client.GetHourlyStatisticsAsync(explicitDate);
+
+        // The caller-supplied date should be reflected in the result's LocalDate,
+        // not today's date.
+        Assert.Equal(explicitDate, result.LocalDate);
+    }
+
+    [Fact]
+    public async Task GetHourlyStatisticsAsync_PartialDay_ReturnsOnlyAvailableBuckets()
     {
         var script = new List<ScriptEntry>
         {
@@ -143,7 +175,7 @@ public class HaStatisticsClientTests
             TestOptions(),
             NullLogger<HaStatisticsClient>.Instance);
 
-        var result = await client.GetTodaysHourlyStatisticsAsync();
+        var result = await client.GetHourlyStatisticsAsync();
 
         Assert.Equal(2, result.SolarProduction.Count);
         Assert.Equal(2, result.GridImport.Count);
@@ -152,7 +184,7 @@ public class HaStatisticsClientTests
     }
 
     [Fact]
-    public async Task GetTodaysHourlyStatisticsAsync_EmptyResult_ReturnsEmptyLists()
+    public async Task GetHourlyStatisticsAsync_EmptyResult_ReturnsEmptyLists()
     {
         var script = new List<ScriptEntry>
         {
@@ -167,7 +199,7 @@ public class HaStatisticsClientTests
             TestOptions(),
             NullLogger<HaStatisticsClient>.Instance);
 
-        var result = await client.GetTodaysHourlyStatisticsAsync();
+        var result = await client.GetHourlyStatisticsAsync();
 
         Assert.Empty(result.SolarProduction);
         Assert.Empty(result.GridImport);
@@ -175,7 +207,7 @@ public class HaStatisticsClientTests
     }
 
     [Fact]
-    public async Task GetTodaysHourlyStatisticsAsync_AuthInvalid_Throws()
+    public async Task GetHourlyStatisticsAsync_AuthInvalid_Throws()
     {
         var script = new List<ScriptEntry>
         {
@@ -189,12 +221,12 @@ public class HaStatisticsClientTests
             NullLogger<HaStatisticsClient>.Instance);
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            client.GetTodaysHourlyStatisticsAsync());
+            client.GetHourlyStatisticsAsync());
         Assert.Contains("auth_ok", ex.Message);
     }
 
     [Fact]
-    public async Task GetTodaysHourlyStatisticsAsync_ResultFailure_Throws()
+    public async Task GetHourlyStatisticsAsync_ResultFailure_Throws()
     {
         var script = new List<ScriptEntry>
         {
@@ -211,12 +243,12 @@ public class HaStatisticsClientTests
             NullLogger<HaStatisticsClient>.Instance);
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            client.GetTodaysHourlyStatisticsAsync());
+            client.GetHourlyStatisticsAsync());
         Assert.Contains("unknown entity", ex.Message);
     }
 
     [Fact]
-    public async Task GetTodaysHourlyStatisticsAsync_MissingChangeField_Throws()
+    public async Task GetHourlyStatisticsAsync_MissingChangeField_Throws()
     {
         var script = new List<ScriptEntry>
         {
@@ -232,12 +264,12 @@ public class HaStatisticsClientTests
             NullLogger<HaStatisticsClient>.Instance);
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            client.GetTodaysHourlyStatisticsAsync());
+            client.GetHourlyStatisticsAsync());
         Assert.Contains("change", ex.Message);
     }
 
     [Fact]
-    public async Task GetTodaysHourlyStatisticsAsync_ExtraSensorsInResponse_AreIgnored()
+    public async Task GetHourlyStatisticsAsync_ExtraSensorsInResponse_AreIgnored()
     {
         const string responseWithExtra = """
         {
@@ -273,7 +305,7 @@ public class HaStatisticsClientTests
             TestOptions(),
             NullLogger<HaStatisticsClient>.Instance);
 
-        var result = await client.GetTodaysHourlyStatisticsAsync();
+        var result = await client.GetHourlyStatisticsAsync();
 
         Assert.Single(result.SolarProduction);
         Assert.Equal(3.9, result.SolarProduction[0].Kwh);

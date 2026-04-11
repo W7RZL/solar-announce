@@ -31,11 +31,13 @@ The service listens on port 8117.
 
 ### `GET /solarproduction`
 
-Fetches today's solar production from Home Assistant.
+Fetches solar production from Home Assistant.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `email` | bool | `false` | Send email report with chart PNG attachment |
+| `date` | string | _(today)_ | Historical date override in `YYYY-MM-DD` (local). Enables replaying a specific day. |
+| `focus` | bool | `false` | Clip chart X axis to the "interesting" window — one hour before sunrise to the current hour (today) or one hour after sunset (historical). |
 
 **Response**: Plain text energy string (e.g. `12.71kWh`), or `unobtainable.` on any upstream failure.
 
@@ -43,8 +45,11 @@ Fetches today's solar production from Home Assistant.
 # Text only
 curl http://localhost:8117/solarproduction
 
-# Text + email
+# Text + email (today)
 curl "http://localhost:8117/solarproduction?email=true"
+
+# Regenerate a past day with a focused chart
+curl "http://localhost:8117/solarproduction?email=true&date=2026-04-10&focus=true"
 ```
 
 ## Configuration

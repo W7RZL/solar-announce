@@ -53,6 +53,8 @@ The service listens on port 8117.
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `email` | bool | `false` | Send email report with chart attachment |
+| `date` | string | _(today)_ | Report for a specific historical day in `YYYY-MM-DD` form (local date). Useful for regenerating a missed report or inspecting a specific day. |
+| `focus` | bool | `false` | Tighten the chart's X axis. Left edge becomes one hour before sunrise (first non-zero solar hour minus 1). Right edge becomes the current local hour when `date` is today, or one hour after sunset for historical days. |
 
 **Response:** Plain text. On success: `12.71kWh`. On upstream failure: `unobtainable.`
 
@@ -62,6 +64,9 @@ curl http://localhost:8117/solarproduction
 
 # Text + email
 curl "http://localhost:8117/solarproduction?email=true"
+
+# Regenerate a specific historical day with a focused chart
+curl "http://localhost:8117/solarproduction?email=true&date=2026-04-10&focus=true"
 ```
 
 ## Run

@@ -5,11 +5,16 @@ namespace SolarAnnounce.Services;
 public interface IHaStatisticsClient
 {
     /// <summary>
-    /// Fetches today's hourly energy statistics from Home Assistant.
-    /// "Today" is computed in the local timezone configured via HaClientOptions.
+    /// Fetches hourly energy statistics from Home Assistant for a specific
+    /// local date. When <paramref name="date"/> is null (the default), fetches
+    /// today's data through the current instant. When <paramref name="date"/>
+    /// is in the past, fetches the full midnight-to-midnight window for that
+    /// day. "Local" is defined by the timezone configured via HaClientOptions.
+    ///
     /// Throws on any protocol / auth / schema failure. Callers are expected to
     /// catch and map to "unobtainable.".
     /// </summary>
-    Task<HaStatisticsResult> GetTodaysHourlyStatisticsAsync(
+    Task<HaStatisticsResult> GetHourlyStatisticsAsync(
+        DateOnly? date = null,
         CancellationToken cancellationToken = default);
 }

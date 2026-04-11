@@ -24,7 +24,11 @@ public sealed class ChartRenderer : IChartRenderer
         _logger = logger;
     }
 
-    public byte[] RenderDailyChart(HaStatisticsResult stats, ChartOptions options)
+    public byte[] RenderDailyChart(
+        HaStatisticsResult stats,
+        ChartOptions options,
+        int? firstHourToShow = null,
+        int? lastHourToShow = null)
     {
         var plot = new Plot();
 
@@ -64,7 +68,17 @@ public sealed class ChartRenderer : IChartRenderer
 
         // Fixed Y bounds — no auto-scaling
         plot.Axes.SetLimitsY(options.YAxisMinKwh, options.YAxisMaxKwh);
-        plot.Axes.SetLimitsX(-0.5, 23.5);
+
+        // X bounds: default to full day, narrow if caller provided focus bounds.
+        var xLeft = (firstHourToShow ?? 0) - 0.5;
+        var xRight = (lastHourToShow ?? 23) + 0.5;
+        if (xRight <= xLeft)
+        {
+            // Degenerate focus window — fall back to full day.
+            xLeft = -0.5;
+            xRight = 23.5;
+        }
+        plot.Axes.SetLimitsX(xLeft, xRight);
 
         plot.Title($"Solar Production for {stats.LocalDate:dddd MMMM dd}");
         plot.YLabel("kWh");

@@ -71,9 +71,27 @@ try
         IServiceProvider sp,
         IEmailReporter emailReporter,
         bool email = false,
+        string? date = null,
+        bool focus = false,
         CancellationToken cancellationToken = default) =>
     {
-        Log.Information("Solar production requested (email={Email}, source={Source})", email, dataSource);
+        // Parse optional date query parameter (YYYY-MM-DD). Invalid dates are
+        // treated as "unobtainable." so an upstream automation with a broken
+        // URL never gets a 500.
+        DateOnly? targetDate = null;
+        if (!string.IsNullOrWhiteSpace(date))
+        {
+            if (!DateOnly.TryParse(date, out var parsed))
+            {
+                Log.Warning("Invalid date query parameter: {Date}", date);
+                return Results.Text("unobtainable.");
+            }
+            targetDate = parsed;
+        }
+
+        Log.Information(
+            "Solar production requested (email={Email}, source={Source}, date={Date}, focus={Focus})",
+            email, dataSource, targetDate?.ToString("yyyy-MM-dd") ?? "today", focus);
 
         SolarReport report;
         try
@@ -81,7 +99,7 @@ try
             report = dataSource switch
             {
                 "tigo" => await FetchTigoReportAsync(sp, cancellationToken),
-                "ha" => await FetchHaReportAsync(sp, cancellationToken),
+                "ha" => await FetchHaReportAsync(sp, targetDate, focus, cancellationToken),
                 _ => throw new InvalidOperationException("unreachable"),
             };
         }
@@ -125,15 +143,83 @@ static async Task<SolarReport> FetchTigoReportAsync(IServiceProvider sp, Cancell
     return await scraper.GetDailyReportAsync(ct);
 }
 
-static async Task<SolarReport> FetchHaReportAsync(IServiceProvider sp, CancellationToken ct)
+static async Task<SolarReport> FetchHaReportAsync(
+    IServiceProvider sp,
+    DateOnly? date,
+    bool focus,
+    CancellationToken ct)
 {
     var client = sp.GetRequiredService<IHaStatisticsClient>();
     var renderer = sp.GetRequiredService<IChartRenderer>();
     var chartOptions = sp.GetRequiredService<ChartOptions>();
+    var haOptions = sp.GetRequiredService<HaClientOptions>();
 
-    var stats = await client.GetTodaysHourlyStatisticsAsync(ct);
+    var stats = await client.GetHourlyStatisticsAsync(date, ct);
     var dailyKwh = stats.SolarProduction.Sum(b => b.Kwh);
     var dailyEnergy = $"{dailyKwh:F2}kWh";
-    var chartPng = renderer.RenderDailyChart(stats, chartOptions);
+
+    int? firstHour = null;
+    int? lastHour = null;
+    if (focus)
+    {
+        (firstHour, lastHour) = ComputeFocusBounds(stats, haOptions.Timezone);
+    }
+
+    var chartPng = renderer.RenderDailyChart(stats, chartOptions, firstHour, lastHour);
     return new SolarReport(dailyEnergy, stats.LocalDate, chartPng);
+}
+
+/// <summary>
+/// Derives the X-axis window for the "focus" chart view:
+///   first hour  = max(0, first_nonzero_solar_hour - 1)   — one hour before sunrise
+///   last hour   = if stats.LocalDate is today, the current local hour
+///                 else min(23, last_nonzero_solar_hour + 1)   — one hour after sunset
+/// When the day has no solar data at all (bad weather, outage, middle of the night
+/// before sunrise), falls back to a reasonable default of 0–23.
+/// </summary>
+static (int firstHour, int lastHour) ComputeFocusBounds(HaStatisticsResult stats, string timezone)
+{
+    var tz = TimeZoneInfo.FindSystemTimeZoneById(timezone);
+    var nowLocal = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, tz);
+    var todayLocal = DateOnly.FromDateTime(nowLocal.DateTime);
+    var isToday = stats.LocalDate == todayLocal;
+
+    // First nonzero solar hour
+    var firstSolar = -1;
+    foreach (var bucket in stats.SolarProduction)
+    {
+        if (bucket.Kwh > 0)
+        {
+            firstSolar = bucket.HourStart.Hour;
+            break;
+        }
+    }
+    var firstHour = firstSolar >= 0 ? Math.Max(0, firstSolar - 1) : 0;
+
+    // Last hour
+    int lastHour;
+    if (isToday)
+    {
+        lastHour = Math.Min(23, nowLocal.Hour);
+    }
+    else
+    {
+        // Walk the solar buckets in reverse to find the last nonzero one
+        var lastSolar = -1;
+        for (var i = stats.SolarProduction.Count - 1; i >= 0; i--)
+        {
+            if (stats.SolarProduction[i].Kwh > 0)
+            {
+                lastSolar = stats.SolarProduction[i].HourStart.Hour;
+                break;
+            }
+        }
+        lastHour = lastSolar >= 0 ? Math.Min(23, lastSolar + 1) : 23;
+    }
+
+    if (lastHour < firstHour)
+    {
+        lastHour = firstHour;
+    }
+    return (firstHour, lastHour);
 }

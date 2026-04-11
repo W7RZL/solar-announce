@@ -29,10 +29,11 @@ public sealed class HaStatisticsClient : IHaStatisticsClient
         _logger = logger;
     }
 
-    public async Task<HaStatisticsResult> GetTodaysHourlyStatisticsAsync(
+    public async Task<HaStatisticsResult> GetHourlyStatisticsAsync(
+        DateOnly? date = null,
         CancellationToken cancellationToken = default)
     {
-        var (startLocal, endLocal, localDate) = ComputeTodayWindow(_options.Timezone);
+        var (startLocal, endLocal, localDate, tz) = ComputeWindow(_options.Timezone, date);
 
         var wsUri = BuildWebSocketUri(_options.Url);
         await using var transport = _transportFactory();
@@ -74,22 +75,23 @@ public sealed class HaStatisticsClient : IHaStatisticsClient
 
         // 5. result
         var resultJson = await transport.ReceiveJsonAsync(cancellationToken);
-        var result = ParseStatisticsResult(resultJson, localDate);
+        var result = ParseStatisticsResult(resultJson, localDate, tz);
 
         await transport.CloseAsync(cancellationToken);
         return result;
     }
 
-    private static (DateTimeOffset startLocal, DateTimeOffset endLocal, DateOnly localDate)
-        ComputeTodayWindow(string timezone)
+    private static (DateTimeOffset startLocal, DateTimeOffset endLocal, DateOnly localDate, TimeZoneInfo tz)
+        ComputeWindow(string timezone, DateOnly? date)
     {
         var tz = TimeZoneInfo.FindSystemTimeZoneById(timezone);
         var utcNow = DateTimeOffset.UtcNow;
         var nowLocal = TimeZoneInfo.ConvertTime(utcNow, tz);
-        var localDate = DateOnly.FromDateTime(nowLocal.DateTime);
 
-        // Midnight local today — derive the offset through the tz at that
-        // instant, not via nowLocal.Offset, so DST transition days stay correct.
+        var localDate = date ?? DateOnly.FromDateTime(nowLocal.DateTime);
+
+        // Midnight local for the target date — derive the offset through the tz
+        // at that instant, not via nowLocal.Offset, so DST transition days stay correct.
         var midnightUnspecified = new DateTime(
             localDate.Year, localDate.Month, localDate.Day,
             0, 0, 0, DateTimeKind.Unspecified);
@@ -97,7 +99,27 @@ public sealed class HaStatisticsClient : IHaStatisticsClient
         var startOffset = tz.GetUtcOffset(startUtc);
         var startLocal = new DateTimeOffset(startUtc).ToOffset(startOffset);
 
-        return (startLocal, nowLocal, localDate);
+        // End of the target date: midnight of the following day (full 24h for
+        // historical days; for today this is still "now" to avoid requesting
+        // buckets that haven't happened yet).
+        DateTimeOffset endLocal;
+        var todayLocal = DateOnly.FromDateTime(nowLocal.DateTime);
+        if (localDate < todayLocal)
+        {
+            var nextDay = localDate.AddDays(1);
+            var endMidnightUnspecified = new DateTime(
+                nextDay.Year, nextDay.Month, nextDay.Day,
+                0, 0, 0, DateTimeKind.Unspecified);
+            var endUtc = TimeZoneInfo.ConvertTimeToUtc(endMidnightUnspecified, tz);
+            var endOffset = tz.GetUtcOffset(endUtc);
+            endLocal = new DateTimeOffset(endUtc).ToOffset(endOffset);
+        }
+        else
+        {
+            endLocal = nowLocal;
+        }
+
+        return (startLocal, endLocal, localDate, tz);
     }
 
     private static Uri BuildWebSocketUri(string httpUrl)
@@ -117,7 +139,7 @@ public sealed class HaStatisticsClient : IHaStatisticsClient
                 $"Expected HA message type '{expected}', got '{type}'");
     }
 
-    private HaStatisticsResult ParseStatisticsResult(string json, DateOnly localDate)
+    private HaStatisticsResult ParseStatisticsResult(string json, DateOnly localDate, TimeZoneInfo tz)
     {
         var root = JsonNode.Parse(json)!.AsObject();
 
@@ -134,12 +156,12 @@ public sealed class HaStatisticsClient : IHaStatisticsClient
 
         return new HaStatisticsResult(
             LocalDate: localDate,
-            SolarProduction: ParseBuckets(result, _options.SolarSensor),
-            GridImport: ParseBuckets(result, _options.GridImportSensor),
-            GridExport: ParseBuckets(result, _options.GridExportSensor));
+            SolarProduction: ParseBuckets(result, _options.SolarSensor, tz),
+            GridImport: ParseBuckets(result, _options.GridImportSensor, tz),
+            GridExport: ParseBuckets(result, _options.GridExportSensor, tz));
     }
 
-    private static IReadOnlyList<HourlyBucket> ParseBuckets(JsonObject result, string sensorId)
+    private static IReadOnlyList<HourlyBucket> ParseBuckets(JsonObject result, string sensorId, TimeZoneInfo tz)
     {
         if (!result.TryGetPropertyValue(sensorId, out var node) || node is null)
             return Array.Empty<HourlyBucket>();
@@ -156,30 +178,47 @@ public sealed class HaStatisticsClient : IHaStatisticsClient
                     $"HA bucket for {sensorId} missing 'change' field — " +
                     $"verify the HA version supports \"types\": [\"change\"]");
             var kwh = (double)changeNode!;
-            var hourStart = ParseBucketStart(startNode, sensorId);
+            var hourStart = ParseBucketStart(startNode, sensorId, tz);
             list.Add(new HourlyBucket(hourStart, kwh));
         }
         return list;
     }
 
     /// <summary>
-    /// Parses a bucket's 'start' field. HA 2023.3+ returns this as a Unix
-    /// millisecond timestamp (JSON number). Older versions returned an
-    /// ISO-8601 string. Accept both so the client is robust across versions.
+    /// Parses a bucket's 'start' field and returns a DateTimeOffset whose
+    /// offset matches the configured local timezone. HA 2023.3+ returns
+    /// 'start' as a Unix millisecond timestamp (JSON number); older versions
+    /// returned an ISO-8601 string. Both are accepted.
+    ///
+    /// The returned DateTimeOffset carries the *local* timezone offset at
+    /// that instant, not UTC, so callers that read .Hour (e.g. the chart
+    /// renderer bucketing by hour-of-day) get the local hour rather than
+    /// the UTC hour. Without this conversion, a noon-PDT bucket whose
+    /// Unix timestamp corresponds to 19:00 UTC would render in slot 19
+    /// instead of slot 12.
     /// </summary>
-    private static DateTimeOffset ParseBucketStart(JsonNode startNode, string sensorId)
+    private static DateTimeOffset ParseBucketStart(JsonNode startNode, string sensorId, TimeZoneInfo tz)
     {
         var value = startNode.AsValue();
+        DateTimeOffset instant;
         if (value.TryGetValue<double>(out var ms))
         {
-            return DateTimeOffset.FromUnixTimeMilliseconds((long)ms);
+            instant = DateTimeOffset.FromUnixTimeMilliseconds((long)ms);
         }
-        if (value.TryGetValue<string>(out var str) && str is not null)
+        else if (value.TryGetValue<string>(out var str) && str is not null)
         {
-            return DateTimeOffset.Parse(str);
+            instant = DateTimeOffset.Parse(str);
         }
-        throw new InvalidOperationException(
-            $"HA bucket for {sensorId} has 'start' in unsupported JSON type " +
-            "(expected number of Unix milliseconds or ISO-8601 string)");
+        else
+        {
+            throw new InvalidOperationException(
+                $"HA bucket for {sensorId} has 'start' in unsupported JSON type " +
+                "(expected number of Unix milliseconds or ISO-8601 string)");
+        }
+
+        // Re-project the instant into the local timezone offset so
+        // DateTimeOffset.Hour returns the local hour.
+        var localOffset = tz.GetUtcOffset(instant);
+        return instant.ToOffset(localOffset);
     }
 }
