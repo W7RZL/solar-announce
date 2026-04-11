@@ -148,7 +148,7 @@ public sealed class HaStatisticsClient : IHaStatisticsClient
         foreach (var item in node.AsArray())
         {
             var obj = item!.AsObject();
-            var startStr = (string?)obj["start"]
+            var startNode = obj["start"]
                 ?? throw new InvalidOperationException(
                     $"HA bucket for {sensorId} missing 'start' field");
             if (!obj.TryGetPropertyValue("change", out var changeNode) || changeNode is null)
@@ -156,9 +156,30 @@ public sealed class HaStatisticsClient : IHaStatisticsClient
                     $"HA bucket for {sensorId} missing 'change' field — " +
                     $"verify the HA version supports \"types\": [\"change\"]");
             var kwh = (double)changeNode!;
-            var hourStart = DateTimeOffset.Parse(startStr);
+            var hourStart = ParseBucketStart(startNode, sensorId);
             list.Add(new HourlyBucket(hourStart, kwh));
         }
         return list;
+    }
+
+    /// <summary>
+    /// Parses a bucket's 'start' field. HA 2023.3+ returns this as a Unix
+    /// millisecond timestamp (JSON number). Older versions returned an
+    /// ISO-8601 string. Accept both so the client is robust across versions.
+    /// </summary>
+    private static DateTimeOffset ParseBucketStart(JsonNode startNode, string sensorId)
+    {
+        var value = startNode.AsValue();
+        if (value.TryGetValue<double>(out var ms))
+        {
+            return DateTimeOffset.FromUnixTimeMilliseconds((long)ms);
+        }
+        if (value.TryGetValue<string>(out var str) && str is not null)
+        {
+            return DateTimeOffset.Parse(str);
+        }
+        throw new InvalidOperationException(
+            $"HA bucket for {sensorId} has 'start' in unsupported JSON type " +
+            "(expected number of Unix milliseconds or ISO-8601 string)");
     }
 }
