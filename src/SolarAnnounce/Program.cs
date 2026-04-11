@@ -43,7 +43,8 @@ try
             SolarSensor: Required(builder.Configuration, "HA_SENSOR_SOLAR"),
             GridImportSensor: Required(builder.Configuration, "HA_SENSOR_GRID_IMPORT"),
             GridExportSensor: Required(builder.Configuration, "HA_SENSOR_GRID_EXPORT"),
-            Timezone: tz);
+            Timezone: tz,
+            CO2IntensitySensor: builder.Configuration["HA_SENSOR_CO2_INTENSITY"]);
         var chartOptions = new ChartOptions(
             YAxisMinKwh: double.Parse(builder.Configuration["CHART_Y_AXIS_MIN_KWH"] ?? "-8"),
             YAxisMaxKwh: double.Parse(builder.Configuration["CHART_Y_AXIS_MAX_KWH"] ?? "8"),
@@ -167,7 +168,10 @@ static async Task<SolarReport> FetchHaReportAsync(
     }
 
     var chartPng = renderer.RenderDailyChart(stats, chartOptions, firstHour, lastHour);
-    return new SolarReport(dailyEnergy, stats.LocalDate, chartPng);
+    var lowCarbonText = stats.LowCarbonKwh is double lc
+        ? $"{lc:F2}kWh"
+        : null;
+    return new SolarReport(dailyEnergy, stats.LocalDate, chartPng, lowCarbonText);
 }
 
 /// <summary>

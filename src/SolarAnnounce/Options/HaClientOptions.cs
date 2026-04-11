@@ -11,10 +11,15 @@ namespace SolarAnnounce.Options;
 /// <param name="GridExportSensor">Entity ID of the total_increasing grid export energy sensor.</param>
 /// <param name="Timezone">IANA timezone ID for computing "today" boundaries.
 /// Bound from the TZ env var during DI setup — there is no separate HA_TIMEZONE variable.</param>
+/// <param name="CO2IntensitySensor">Optional entity ID of a CO₂ intensity / fossil-percentage
+/// sensor from an integration like Electricity Maps. When set, the client issues a second
+/// energy/fossil_energy_consumption WebSocket call to HA and populates
+/// HaStatisticsResult.LowCarbonKwh. When null, the low-carbon field stays null.</param>
 public record HaClientOptions(
     string Url,
     string Token,
     string SolarSensor,
     string GridImportSensor,
     string GridExportSensor,
-    string Timezone);
+    string Timezone,
+    string? CO2IntensitySensor = null);

@@ -25,9 +25,17 @@ public class EmailReporter : IEmailReporter
 
         message.Subject = $"Solar Production for {report.ReportDate:dddd MMMM dd}";
 
+        var textLines = new List<string>
+        {
+            $"Solar Production: {report.DailyEnergy}",
+        };
+        if (report.LowCarbonEnergy is not null)
+        {
+            textLines.Add($"Low-carbon: {report.LowCarbonEnergy}");
+        }
         var builder = new BodyBuilder
         {
-            TextBody = $"Solar Production: {report.DailyEnergy}",
+            TextBody = string.Join("\n", textLines),
         };
 
         if (report.ChartPng is not null)

@@ -65,4 +65,34 @@ public class EmailReporterTests
         Assert.Contains("Tuesday", message.Subject);
         Assert.Contains("February 17", message.Subject);
     }
+
+    [Fact]
+    public void BuildMessage_WithLowCarbon_IncludesLowCarbonLine()
+    {
+        var report = new SolarReport(
+            DailyEnergy: "28.51kWh",
+            ReportDate: new DateOnly(2026, 4, 10),
+            ChartPng: new byte[] { 1 },
+            LowCarbonEnergy: "10.30kWh");
+
+        var message = EmailReporter.BuildMessage(report, TestSmtp);
+
+        Assert.Contains("Solar Production: 28.51kWh", message.TextBody);
+        Assert.Contains("Low-carbon: 10.30kWh", message.TextBody);
+    }
+
+    [Fact]
+    public void BuildMessage_NullLowCarbon_NoLowCarbonLine()
+    {
+        var report = new SolarReport(
+            DailyEnergy: "28.51kWh",
+            ReportDate: new DateOnly(2026, 4, 10),
+            ChartPng: new byte[] { 1 },
+            LowCarbonEnergy: null);
+
+        var message = EmailReporter.BuildMessage(report, TestSmtp);
+
+        Assert.Contains("Solar Production: 28.51kWh", message.TextBody);
+        Assert.DoesNotContain("Low-carbon", message.TextBody);
+    }
 }

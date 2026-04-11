@@ -77,8 +77,102 @@ public sealed class HaStatisticsClient : IHaStatisticsClient
         var resultJson = await transport.ReceiveJsonAsync(cancellationToken);
         var result = ParseStatisticsResult(resultJson, localDate, tz);
 
+        // 6. Optional second call: fossil/low-carbon energy computation.
+        // When HA has an Electricity Maps (or similar CO₂-signal) integration
+        // configured and we have the sensor's entity ID, we ask HA to compute
+        // the fossil portion of grid_import for the same time range. HA uses
+        // its own time-weighted integration against the CO₂ intensity sensor
+        // — we do no math on this side beyond the final add.
+        double? lowCarbonKwh = null;
+        if (!string.IsNullOrWhiteSpace(_options.CO2IntensitySensor))
+        {
+            try
+            {
+                var fossilKwh = await FetchFossilEnergyAsync(
+                    transport, startLocal, endLocal, cancellationToken);
+                if (fossilKwh is double fossil)
+                {
+                    // Matches HA's Energy dashboard "Low-carbon" number exactly:
+                    // it's the low-carbon portion of grid-imported energy only,
+                    // NOT solar-on-site + grid_low_carbon. In the Sankey, solar
+                    // is its own category — the "Low-carbon" circle shows just
+                    // the clean portion of what came from the utility.
+                    var importTotal = result.GridImport.Sum(b => b.Kwh);
+                    lowCarbonKwh = Math.Max(0, importTotal - fossil);
+                    _logger.LogInformation(
+                        "Low-carbon: {LowCarbon:F2} kWh (grid_import={Import:F2} − fossil_import={Fossil:F2})",
+                        lowCarbonKwh, importTotal, fossil);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex,
+                    "Fossil energy lookup failed; low-carbon metric will be omitted");
+            }
+
+            result = result with { LowCarbonKwh = lowCarbonKwh };
+        }
+
         await transport.CloseAsync(cancellationToken);
         return result;
+    }
+
+    /// <summary>
+    /// Calls HA's energy/fossil_energy_consumption WebSocket command to get
+    /// the fossil portion of grid_import for the current time window.
+    /// Returns total fossil kWh, or null if HA returned an error or empty result.
+    /// HA does the time-weighted integration against the configured CO₂ intensity
+    /// sensor; we just sum the per-period values it returns.
+    /// </summary>
+    private async Task<double?> FetchFossilEnergyAsync(
+        IHaWebSocketTransport transport,
+        DateTimeOffset startLocal,
+        DateTimeOffset endLocal,
+        CancellationToken cancellationToken)
+    {
+        var request = JsonSerializer.Serialize(new
+        {
+            id = 2,
+            type = "energy/fossil_energy_consumption",
+            start_time = startLocal.ToString("o"),
+            end_time = endLocal.ToString("o"),
+            energy_statistic_ids = new[] { _options.GridImportSensor },
+            co2_statistic_id = _options.CO2IntensitySensor,
+            period = "hour",
+        });
+        await transport.SendJsonAsync(request, cancellationToken);
+
+        var responseJson = await transport.ReceiveJsonAsync(cancellationToken);
+        _logger.LogDebug("Fossil energy response: {Response}", responseJson);
+
+        var root = JsonNode.Parse(responseJson)?.AsObject()
+            ?? throw new InvalidOperationException("Empty HA fossil response");
+
+        if ((bool?)root["success"] != true)
+        {
+            var error = (string?)root["error"]?["message"] ?? "unknown error";
+            _logger.LogWarning("energy/fossil_energy_consumption failed: {Error}", error);
+            return null;
+        }
+
+        var result = root["result"]?.AsObject();
+        if (result is null)
+            return null;
+
+        // HA's energy/fossil_energy_consumption response is a flat dict keyed
+        // by ISO timestamp, not by entity ID:
+        //   { "2026-04-10T07:00:00+00:00": 0.585, "2026-04-10T08:00:00+00:00": 0.499, ... }
+        // Sum all the numeric values to get total fossil kWh for the window.
+        double total = 0;
+        foreach (var kvp in result)
+        {
+            if (kvp.Value is JsonValue v && v.TryGetValue<double>(out var d))
+            {
+                total += d;
+            }
+        }
+
+        return total;
     }
 
     private static (DateTimeOffset startLocal, DateTimeOffset endLocal, DateOnly localDate, TimeZoneInfo tz)

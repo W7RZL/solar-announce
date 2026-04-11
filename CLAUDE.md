@@ -62,9 +62,10 @@ All configuration is via environment variables. Copy `.env.example` to `.env` an
 1. Container starts → ASP.NET Core Web API on port 8117
 2. Home Assistant automation sends `GET /solarproduction?email=true` at sunset
 3. `HaStatisticsClient` — opens a WebSocket to HA, performs auth handshake, fetches today's hourly `change` values for the three configured sensors
-4. `ChartRenderer` — uses ScottPlot to draw a fixed-Y-axis light-mode bar chart PNG
-5. If `email=true`: `EmailReporter.SendDailyReportAsync()` — MailKit SMTP with chart attachment
-6. Returns daily solar total as plain text
+4. If `HA_SENSOR_CO2_INTENSITY` is set, `HaStatisticsClient` makes a second WebSocket call to `energy/fossil_energy_consumption` and computes `low_carbon_kwh = grid_import − fossil_import` (matches HA Energy dashboard Sankey)
+5. `ChartRenderer` — uses ScottPlot to draw a fixed-Y-axis light-mode bar chart PNG
+6. If `email=true`: `EmailReporter.SendDailyReportAsync()` — MailKit SMTP with chart attachment (and optional low-carbon line in the body)
+7. Returns daily solar total as plain text
 
 ### Key Services
 
