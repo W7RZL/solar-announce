@@ -18,4 +18,8 @@
     <ProjectReference Include="../../src/SolarAnnounce/SolarAnnounce.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="Fixtures/*.json" />
+  </ItemGroup>
+
 </Project>
