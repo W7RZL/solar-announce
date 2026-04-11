@@ -15,4 +15,8 @@
     <PackageReference Include="Serilog.Sinks.Console" Version="6.*" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="SolarAnnounce.Tests" />
+  </ItemGroup>
+
 </Project>
