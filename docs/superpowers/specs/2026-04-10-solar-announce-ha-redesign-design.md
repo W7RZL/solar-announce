@@ -139,7 +139,7 @@ The endpoint handler becomes a straight-line pipeline:
 1. Call `IHaStatisticsClient.GetTodaysHourlyStatisticsAsync`; on exception, log at ERROR and return `"unobtainable."`.
 2. Compute `dailyKwh = stats.SolarProduction.Sum(b => b.Kwh)` and format as `"{kwh:F2}kWh"`.
 3. Call `IChartRenderer.RenderDailyChart` with the stats and `ChartOptions`.
-4. Construct `SolarReport`.
+4. Construct `SolarReport(dailyEnergyText, stats.LocalDate, chartPng)` — `ReportDate` is sourced from `stats.LocalDate` so the local date is computed exactly once, inside the HA client.
 5. If `email=true`, call `IEmailReporter.SendDailyReportAsync`; any exception is logged at ERROR but does not affect the response.
 6. Return `Results.Text(report.DailyEnergy)`.
 
@@ -216,7 +216,7 @@ One request covers all three sensors:
 
 HA responds with per-entity arrays of bucket objects containing `start`, `end`, and `change` (or `sum`) fields.
 
-**Compatibility detail — `change` vs `sum`:** Recent HA versions accept `"types": ["change"]`, which returns the per-bucket delta directly — this is the preferred path. Older HA versions ignore the `types` field entirely and always return the full set of statistic types (`mean`, `min`, `max`, `last_reset`, `state`, `sum`); in that case the client uses the `sum` field and computes per-bucket deltas itself. Because `sum` is cumulative, computing the *first* bucket's delta requires one anchor value from *before* the requested window. The client handles this by requesting one extra prior bucket (e.g., `start_time` set to one hour before local midnight), computing deltas across the extended range, and discarding the first bucket after the math. This is more robust than relying on `last_reset`, which is not guaranteed to align with midnight for `total_increasing` sensors. Unit tests cover both the `"change"` happy path and the `"sum"` fallback including the anchor-bucket handling.
+**Compatibility detail — `change` vs `sum`:** Recent HA versions accept `"types": ["change"]`, which returns the per-bucket delta directly — this is the preferred path. Older HA versions ignore the `types` field entirely and always return the full set of statistic types (`mean`, `min`, `max`, `last_reset`, `state`, `sum`); in that case the client uses the `sum` field and computes per-bucket deltas itself. Because `sum` is cumulative, computing the *first* bucket's delta requires one anchor value from *before* the requested window. The client handles this by requesting one extra prior bucket (i.e., `start_time` set to one hour before local midnight), computing deltas across the extended range, and discarding the first bucket after the math. This is more robust than relying on `last_reset`, which is not guaranteed to align with midnight for `total_increasing` sensors. Unit tests cover both the `"change"` happy path and the `"sum"` fallback including the anchor-bucket handling.
 
 ### 5.4 Response normalization
 
@@ -293,7 +293,7 @@ EMAIL_RECIPIENTS=user1@example.com,user2@example.com
 public record HaClientOptions(
     string Url, string Token,
     string SolarSensor, string GridImportSensor, string GridExportSensor,
-    string Timezone);
+    string Timezone);  // bound from the TZ env var during DI setup
 
 public record ChartOptions(
     double YAxisMinKwh, double YAxisMaxKwh,
@@ -340,7 +340,7 @@ One user-visible error mode: `"unobtainable."` as the plain-text response. HA's 
 
 ### 7.4 Logging
 
-Serilog structured logging stays as-is. Minimum log lines per request: one INFO at request entry ("Solar production requested (email={Email})"), one INFO at success ("Production: {Energy}"), one ERROR per failure with the full exception.
+Serilog structured logging stays as-is. Minimum log lines per request: one INFO at request entry ("Solar production requested (email={Email})"), one INFO at success ("Production: {Energy}"), one ERROR per failure with the full exception. WARN lines are emitted only for exceptional render-time conditions (e.g., the chart renderer's clip-and-warn behavior described in Section 4.2).
 
 ## 8. Testing strategy
 
