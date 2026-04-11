@@ -838,7 +838,10 @@ public class HaStatisticsClientTests
             new ScriptEntry.InjectReceive(LoadFixture("HaResponse_Happy.json")),
         };
         var transport = new FakeHaWebSocketTransport(script);
-        var client = new HaStatisticsClient(_ => transport, TestOptions(), NullLogger.Instance);
+        var client = new HaStatisticsClient(
+            () => transport,
+            TestOptions(),
+            NullLogger<HaStatisticsClient>.Instance);
 
         // Act
         var result = await client.GetTodaysHourlyStatisticsAsync();
@@ -855,7 +858,7 @@ public class HaStatisticsClientTests
 }
 ```
 
-(Note: `NullLogger.Instance` requires a `using Microsoft.Extensions.Logging.Abstractions;` — include it at the top if not already there.)
+(Note: `NullLogger<T>.Instance` requires `using Microsoft.Extensions.Logging.Abstractions;` — include it at the top of the test file.)
 
 - [ ] **Step 8.2: Run the test to verify it fails with "HaStatisticsClient does not exist"**
 
@@ -878,25 +881,25 @@ namespace SolarAnnounce.Services;
 
 public sealed class HaStatisticsClient : IHaStatisticsClient
 {
-    private readonly Func<IServiceProvider?, IHaWebSocketTransport> _transportFactory;
+    private readonly Func<IHaWebSocketTransport> _transportFactory;
     private readonly HaClientOptions _options;
     private readonly ILogger<HaStatisticsClient> _logger;
 
     // Production ctor — uses the real transport.
     public HaStatisticsClient(HaClientOptions options, ILogger<HaStatisticsClient> logger)
-        : this(_ => new HaWebSocketTransport(), options, logger)
+        : this(() => new HaWebSocketTransport(), options, logger)
     {
     }
 
     // Test ctor — lets tests inject a fake transport.
     internal HaStatisticsClient(
-        Func<IServiceProvider?, IHaWebSocketTransport> transportFactory,
+        Func<IHaWebSocketTransport> transportFactory,
         HaClientOptions options,
-        ILogger logger)
+        ILogger<HaStatisticsClient> logger)
     {
         _transportFactory = transportFactory;
         _options = options;
-        _logger = (ILogger<HaStatisticsClient>)logger;
+        _logger = logger;
     }
 
     public async Task<HaStatisticsResult> GetTodaysHourlyStatisticsAsync(
@@ -905,7 +908,7 @@ public sealed class HaStatisticsClient : IHaStatisticsClient
         var (startLocal, endLocal, localDate) = ComputeTodayWindow(_options.Timezone);
 
         var wsUri = BuildWebSocketUri(_options.Url);
-        await using var transport = _transportFactory(null);
+        await using var transport = _transportFactory();
         await transport.ConnectAsync(wsUri, cancellationToken);
 
         // 1. auth_required
@@ -1088,9 +1091,9 @@ public async Task GetTodaysHourlyStatisticsAsync_PartialDay_ReturnsOnlyAvailable
         new ScriptEntry.InjectReceive(LoadFixture("HaResponse_Partial.json")),
     };
     var client = new HaStatisticsClient(
-        _ => new FakeHaWebSocketTransport(script),
+        () => new FakeHaWebSocketTransport(script),
         TestOptions(),
-        NullLogger.Instance);
+        NullLogger<HaStatisticsClient>.Instance);
 
     var result = await client.GetTodaysHourlyStatisticsAsync();
 
@@ -1116,9 +1119,9 @@ public async Task GetTodaysHourlyStatisticsAsync_EmptyResult_ReturnsEmptyLists()
         new ScriptEntry.InjectReceive(LoadFixture("HaResponse_Empty.json")),
     };
     var client = new HaStatisticsClient(
-        _ => new FakeHaWebSocketTransport(script),
+        () => new FakeHaWebSocketTransport(script),
         TestOptions(),
-        NullLogger.Instance);
+        NullLogger<HaStatisticsClient>.Instance);
 
     var result = await client.GetTodaysHourlyStatisticsAsync();
 
@@ -1141,9 +1144,9 @@ public async Task GetTodaysHourlyStatisticsAsync_AuthInvalid_Throws()
         new ScriptEntry.InjectReceive("{\"type\":\"auth_invalid\",\"message\":\"Invalid access token\"}"),
     };
     var client = new HaStatisticsClient(
-        _ => new FakeHaWebSocketTransport(script),
+        () => new FakeHaWebSocketTransport(script),
         TestOptions(),
-        NullLogger.Instance);
+        NullLogger<HaStatisticsClient>.Instance);
 
     var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
         client.GetTodaysHourlyStatisticsAsync());
@@ -1167,9 +1170,9 @@ public async Task GetTodaysHourlyStatisticsAsync_ResultFailure_Throws()
             "{\"id\":1,\"type\":\"result\",\"success\":false,\"error\":{\"message\":\"unknown entity\"}}"),
     };
     var client = new HaStatisticsClient(
-        _ => new FakeHaWebSocketTransport(script),
+        () => new FakeHaWebSocketTransport(script),
         TestOptions(),
-        NullLogger.Instance);
+        NullLogger<HaStatisticsClient>.Instance);
 
     var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
         client.GetTodaysHourlyStatisticsAsync());
@@ -1192,9 +1195,9 @@ public async Task GetTodaysHourlyStatisticsAsync_MissingChangeField_Throws()
         new ScriptEntry.InjectReceive(LoadFixture("HaResponse_MissingChange.json")),
     };
     var client = new HaStatisticsClient(
-        _ => new FakeHaWebSocketTransport(script),
+        () => new FakeHaWebSocketTransport(script),
         TestOptions(),
-        NullLogger.Instance);
+        NullLogger<HaStatisticsClient>.Instance);
 
     var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
         client.GetTodaysHourlyStatisticsAsync());
@@ -1202,25 +1205,82 @@ public async Task GetTodaysHourlyStatisticsAsync_MissingChangeField_Throws()
 }
 ```
 
-- [ ] **Step 9.6: Run all HaStatisticsClient tests**
+- [ ] **Step 9.6: Add `ExtraSensorsInResponse_AreIgnored` test**
+
+Covers spec Section 8.1's "Entity filtering: response contains sensors the service didn't ask for; extras are ignored without error." Builds a response object in-line (rather than adding a fifth fixture file) containing the three expected sensors plus a spurious fourth one.
+
+```csharp
+[Fact]
+public async Task GetTodaysHourlyStatisticsAsync_ExtraSensorsInResponse_AreIgnored()
+{
+    const string responseWithExtra = """
+    {
+      "id": 1,
+      "type": "result",
+      "success": true,
+      "result": {
+        "sensor.solar_production_energy": [
+          {"start": "2026-04-10T10:00:00-07:00", "end": "2026-04-10T11:00:00-07:00", "change": 3.9}
+        ],
+        "sensor.grid_import_energy": [
+          {"start": "2026-04-10T10:00:00-07:00", "end": "2026-04-10T11:00:00-07:00", "change": 0.15}
+        ],
+        "sensor.grid_export_energy": [
+          {"start": "2026-04-10T10:00:00-07:00", "end": "2026-04-10T11:00:00-07:00", "change": 2.95}
+        ],
+        "sensor.some_other_sensor": [
+          {"start": "2026-04-10T10:00:00-07:00", "end": "2026-04-10T11:00:00-07:00", "change": 99.9}
+        ]
+      }
+    }
+    """;
+    var script = new List<ScriptEntry>
+    {
+        new ScriptEntry.InjectReceive("{\"type\":\"auth_required\"}"),
+        new ScriptEntry.ExpectSend(_ => { }),
+        new ScriptEntry.InjectReceive("{\"type\":\"auth_ok\"}"),
+        new ScriptEntry.ExpectSend(_ => { }),
+        new ScriptEntry.InjectReceive(responseWithExtra),
+    };
+    var client = new HaStatisticsClient(
+        () => new FakeHaWebSocketTransport(script),
+        TestOptions(),
+        NullLogger<HaStatisticsClient>.Instance);
+
+    var result = await client.GetTodaysHourlyStatisticsAsync();
+
+    Assert.Single(result.SolarProduction);
+    Assert.Equal(3.9, result.SolarProduction[0].Kwh);
+    Assert.Single(result.GridImport);
+    Assert.Single(result.GridExport);
+    // The unrelated sensor's 99.9 value never shows up in the result —
+    // if it did, daily total aggregation downstream would be wrong.
+    Assert.DoesNotContain(result.SolarProduction, b => b.Kwh == 99.9);
+    Assert.DoesNotContain(result.GridImport, b => b.Kwh == 99.9);
+    Assert.DoesNotContain(result.GridExport, b => b.Kwh == 99.9);
+}
+```
+
+- [ ] **Step 9.7: Run all HaStatisticsClient tests**
 
 ```bash
 dotnet test tests/SolarAnnounce.Tests/ --filter "FullyQualifiedName~HaStatisticsClientTests"
 ```
 
-Expected: 6 passed (1 from Task 8 + 5 new).
+Expected: 7 passed (1 from Task 8 + 6 new).
 
-- [ ] **Step 9.7: Commit**
+- [ ] **Step 9.8: Commit**
 
 ```bash
 git add tests/SolarAnnounce.Tests/Services/HaStatisticsClientTests.cs
 git commit -m "test: add HaStatisticsClient edge-case coverage
 
-Partial-day, empty-result, auth-invalid, result-failure, and
-missing-change-field paths. Happy + error paths both covered."
+Partial-day, empty-result, auth-invalid, result-failure,
+missing-change-field, and entity-filtering paths. Happy +
+error + filtering paths all covered."
 ```
 
-- [ ] **Step 9.8: Code review**
+- [ ] **Step 9.9: Code review**
 
 Dispatch `superpowers:code-reviewer` with spec Section 8.1 as context. Confirm coverage matches the spec bullet list. Any missing test coverage should be called out.
 
@@ -1421,14 +1481,17 @@ public sealed class ChartRenderer : IChartRenderer
 
     private void WarnOnClipNegative(IReadOnlyList<HourlyBucket> buckets, ChartOptions options)
     {
+        // Export buckets are plotted as -Kwh. A bucket "clips" when its plotted
+        // value falls below YAxisMinKwh (a negative number).
+        var minAbs = Math.Abs(options.YAxisMinKwh);
         foreach (var b in buckets)
         {
-            if (-b.Kwh < options.YAxisMinKwh)
+            if (b.Kwh > minAbs)
             {
                 _logger?.LogWarning(
-                    "Export bucket at {HourStart} exceeds |YAxisMinKwh| ({Min}): value={Value}. " +
+                    "Export bucket at {HourStart} exceeds |YAxisMinKwh| ({MinAbs}): value={Value}. " +
                     "Bar will be clipped; consider lowering CHART_Y_AXIS_MIN_KWH.",
-                    b.HourStart, options.YAxisMinKwh, b.Kwh);
+                    b.HourStart, minAbs, b.Kwh);
             }
         }
     }
@@ -1724,29 +1787,92 @@ public class EmailReporter : IEmailReporter
 }
 ```
 
-- [ ] **Step 11.6: Run updated tests — verify they pass**
+- [ ] **Step 11.6: Update `TigoScraper.cs` for the new `SolarReport` shape**
 
-```bash
-dotnet test tests/SolarAnnounce.Tests/ --filter "FullyQualifiedName~SolarReportTests|FullyQualifiedName~EmailReporterTests"
+`TigoScraper.cs` constructs `SolarReport` in two places with the old `DateTime` + `ChartScreenshot` fields. Both need to use `DateOnly` + `ChartPng` (the field was renamed, but since `SolarReport` is positional, only the type at position 2 and the argument name changed). In `src/SolarAnnounce/Services/TigoScraper.cs`:
+
+```csharp
+// Replace existing (around line 57):
+//   return new SolarReport("0kWh", DateTime.Now.Date, null);
+// with:
+    return new SolarReport("0kWh", DateOnly.FromDateTime(DateTime.Now), null);
+
+// Replace existing (around line 81):
+//   return new SolarReport(energyText, DateTime.Now.Date, chartScreenshot);
+// with:
+    return new SolarReport(energyText, DateOnly.FromDateTime(DateTime.Now), chartScreenshot);
 ```
 
-Expected: 6 passed (2 SolarReport + 4 EmailReporter).
+No other TigoScraper changes — it keeps using Playwright, its selectors, and its screenshot bytes (which now arrive via the renamed `ChartPng` argument).
 
-- [ ] **Step 11.7: Run full test suite**
+- [ ] **Step 11.7: Update the SMTP DI registration in `Program.cs`**
+
+The existing `Program.cs` constructs `EmailReporter` with six positional arguments. It now takes a single `SmtpOptions`. Replace *only* the SMTP-related lines in `Program.cs`; leave the `ITigoScraper` registration and endpoint handler untouched — Task 12 rewrites the whole file. This is a minimal targeted edit to keep the commit green.
+
+In `src/SolarAnnounce/Program.cs`, replace:
+
+```csharp
+    var smtpHost = builder.Configuration["SMTP_HOST"]
+        ?? throw new InvalidOperationException("SMTP_HOST is required");
+    var smtpPort = int.Parse(builder.Configuration["SMTP_PORT"] ?? "587");
+    var smtpUser = builder.Configuration["SMTP_USER"]
+        ?? throw new InvalidOperationException("SMTP_USER is required");
+    var smtpPassword = builder.Configuration["SMTP_PASSWORD"]
+        ?? throw new InvalidOperationException("SMTP_PASSWORD is required");
+    var emailFrom = builder.Configuration["EMAIL_FROM"]
+        ?? throw new InvalidOperationException("EMAIL_FROM is required");
+    var emailRecipients = (builder.Configuration["EMAIL_RECIPIENTS"]
+        ?? throw new InvalidOperationException("EMAIL_RECIPIENTS is required"))
+        .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+```
+
+with:
+
+```csharp
+    var smtpOptions = new SolarAnnounce.Options.SmtpOptions(
+        Host: builder.Configuration["SMTP_HOST"]
+            ?? throw new InvalidOperationException("SMTP_HOST is required"),
+        Port: int.Parse(builder.Configuration["SMTP_PORT"] ?? "587"),
+        User: builder.Configuration["SMTP_USER"]
+            ?? throw new InvalidOperationException("SMTP_USER is required"),
+        Password: builder.Configuration["SMTP_PASSWORD"]
+            ?? throw new InvalidOperationException("SMTP_PASSWORD is required"),
+        FromAddress: builder.Configuration["EMAIL_FROM"]
+            ?? throw new InvalidOperationException("EMAIL_FROM is required"),
+        Recipients: (builder.Configuration["EMAIL_RECIPIENTS"]
+            ?? throw new InvalidOperationException("EMAIL_RECIPIENTS is required"))
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+```
+
+And replace:
+
+```csharp
+    builder.Services.AddTransient<IEmailReporter>(_ =>
+        new EmailReporter(smtpHost, smtpPort, smtpUser, smtpPassword, emailFrom, emailRecipients));
+```
+
+with:
+
+```csharp
+    builder.Services.AddTransient<IEmailReporter>(_ => new EmailReporter(smtpOptions));
+```
+
+- [ ] **Step 11.8: Build and run full test suite**
 
 ```bash
+dotnet build src/SolarAnnounce/SolarAnnounce.csproj
 dotnet test tests/SolarAnnounce.Tests/
 ```
 
-Expected: ALL tests pass — including the existing HaStatisticsClient and ChartRenderer tests from Chunks 2 and 3. If anything else broke (e.g., `Program.cs` no longer compiles because it still references the old `EmailReporter` ctor), fix it in Task 12; for now a `Program.cs` compile error is acceptable and will be resolved next.
+Expected: both build and all tests pass. Every commit in this plan is intended to leave the tree green. If something else breaks (e.g., an unrelated compile error), fix it before committing.
 
-Note: after updating `SolarReport` and `EmailReporter`, `Program.cs` likely won't compile. That's handled in Task 12. Run `dotnet test tests/SolarAnnounce.Tests/` which should still build the test project even if the main project has a compile error — but if it won't, temporarily comment out the broken Program.cs lines (DI wiring for the old EmailReporter ctor) and restore them in Task 12.
-
-- [ ] **Step 11.8: Commit**
+- [ ] **Step 11.9: Commit**
 
 ```bash
 git add src/SolarAnnounce/Models/SolarReport.cs \
         src/SolarAnnounce/Services/EmailReporter.cs \
+        src/SolarAnnounce/Services/TigoScraper.cs \
+        src/SolarAnnounce/Program.cs \
         tests/SolarAnnounce.Tests/Models/SolarReportTests.cs \
         tests/SolarAnnounce.Tests/Services/EmailReporterTests.cs
 git commit -m "refactor: update SolarReport shape; chart always attaches
@@ -1755,11 +1881,15 @@ git commit -m "refactor: update SolarReport shape; chart always attaches
 - DateTime -> DateOnly (time-of-day no longer meaningful)
 - HasProduction removed; chart attaches whenever ChartPng is non-null
 - EmailReporter takes SmtpOptions instead of 6 positional params
+- TigoScraper updated to produce the new SolarReport shape
+- Program.cs SMTP DI registration switched to SmtpOptions
 
-Program.cs wiring is updated in the next commit."
+Everything still compiles and all tests still pass. The full
+HA endpoint wiring (DATA_SOURCE flag, HaStatisticsClient DI)
+lands in the next commit."
 ```
 
-- [ ] **Step 11.9: Code review**
+- [ ] **Step 11.10: Code review**
 
 Dispatch `superpowers:code-reviewer` with spec Section 4.3 as context. Confirm `HasProduction` removal is consistent across tests and code, the chart attaches unconditionally when `ChartPng != null`, and the new `BuildMessage(report, options)` signature matches the spec.
 
@@ -1916,27 +2046,9 @@ static async Task<SolarReport> FetchHaReportAsync(IServiceProvider sp, Cancellat
 }
 ```
 
-**Note:** `TigoScraper` currently returns a `SolarReport` using the old `DateTime` + `ChartScreenshot` fields. After Task 11's refactor, the record is `(DailyEnergy, DateOnly, ChartPng)`. `TigoScraper` must be updated in the same commit to call `new SolarReport(..., DateOnly.FromDateTime(DateTime.Now.Date), ...)` and pass its screenshot bytes as `ChartPng`.
+`TigoScraper.cs` was already updated in Task 11 Step 11.6 to produce the new `SolarReport` shape, so no additional edits to TigoScraper are needed here. The Task 11 SMTP DI lines are now superseded by the rewrite above.
 
-- [ ] **Step 12.2: Update `TigoScraper.cs` to produce the new `SolarReport` shape**
-
-In `src/SolarAnnounce/Services/TigoScraper.cs`, update the two `return new SolarReport(...)` sites:
-
-```csharp
-// Replace existing:
-//   return new SolarReport("0kWh", DateTime.Now.Date, null);
-// with:
-    return new SolarReport("0kWh", DateOnly.FromDateTime(DateTime.Now), null);
-
-// Replace existing:
-//   return new SolarReport(energyText, DateTime.Now.Date, chartScreenshot);
-// with:
-    return new SolarReport(energyText, DateOnly.FromDateTime(DateTime.Now), chartScreenshot);
-```
-
-No other changes to `TigoScraper.cs` — it keeps using Playwright, its selectors, and the screenshot field (now called `ChartPng`).
-
-- [ ] **Step 12.3: Build**
+- [ ] **Step 12.2: Build**
 
 ```bash
 dotnet build src/SolarAnnounce/SolarAnnounce.csproj
@@ -1944,7 +2056,7 @@ dotnet build src/SolarAnnounce/SolarAnnounce.csproj
 
 Expected: build succeeds. If there are any other call sites referencing the old `SolarReport` fields, fix them.
 
-- [ ] **Step 12.4: Run full test suite**
+- [ ] **Step 12.3: Run full test suite**
 
 ```bash
 dotnet test tests/SolarAnnounce.Tests/
@@ -1952,12 +2064,18 @@ dotnet test tests/SolarAnnounce.Tests/
 
 Expected: all tests pass.
 
-- [ ] **Step 12.5: Smoke-test both paths with dotnet run**
+- [ ] **Step 12.4: Smoke-test both paths with dotnet run**
+
+`dotnet run` does **not** auto-load `.env` — `docker-compose`'s `env_file` does that at runtime, but a plain `dotnet run` shell does not. Source `.env` manually into the shell environment first:
 
 ```bash
 cd /Users/kmills/repos/containers/solar-announce-ha
-# Ensure .env has TIGO_PORTAL_URL, SMTP_*, and EMAIL_* (baseline)
-# Ensure .env adds HA_URL, HA_TOKEN, HA_SENSOR_*, TZ, CHART_* (for the ha path)
+# Load .env into the shell environment for both runs.
+set -a; source .env; set +a
+# .env should already have: TIGO_PORTAL_URL, SMTP_*, EMAIL_* (baseline)
+# .env should also have:    HA_URL, HA_TOKEN, HA_SENSOR_*, TZ, CHART_* (for the ha path)
+
+# First run: Tigo path
 DATA_SOURCE=tigo dotnet run --project src/SolarAnnounce/SolarAnnounce.csproj &
 SERVER_PID=$!
 sleep 5
@@ -1981,10 +2099,12 @@ wait $SERVER_PID 2>/dev/null
 
 Expected: plain-text kWh response from HA's data. If `unobtainable.`, check the container logs for the specific failure (most likely HA_TOKEN not set, wrong sensor name, or HA unreachable).
 
-- [ ] **Step 12.6: Commit**
+- [ ] **Step 12.5: Commit**
+
+Task 11 already committed the `TigoScraper.cs` update and the SMTP DI switch; this commit should contain only the new `Program.cs` wiring:
 
 ```bash
-git add src/SolarAnnounce/Program.cs src/SolarAnnounce/Services/TigoScraper.cs
+git add src/SolarAnnounce/Program.cs
 git commit -m "feat: wire DATA_SOURCE flag for HA/Tigo dual-path
 
 Program.cs now routes /solarproduction to either the existing
@@ -1994,7 +2114,7 @@ are unaffected until the .env flips to 'ha'. The flag and the
 tigo branch both go away in Phase 5."
 ```
 
-- [ ] **Step 12.7: Code review**
+- [ ] **Step 12.6: Code review**
 
 Dispatch `superpowers:code-reviewer` with spec Sections 4.4 and 9.2 as context. Confirm:
 - The feature flag defaults to `tigo`
@@ -2002,6 +2122,7 @@ Dispatch `superpowers:code-reviewer` with spec Sections 4.4 and 9.2 as context. 
 - The HA path sources `ReportDate` from `stats.LocalDate` (per spec 4.4 step 4)
 - Failure in either path collapses to `"unobtainable."`
 - Email failure still returns the daily kWh string
+- Task 11's `TigoScraper.cs` + SMTP DI commits are present in the history so each commit was green independently
 
 ---
 
@@ -2014,7 +2135,7 @@ Dispatch `superpowers:code-reviewer` with spec Sections 4.4 and 9.2 as context. 
 - Modify: `docker-compose.yml`
 - Modify: `.env.example`
 
-Goal: make the container build and run under `DATA_SOURCE=ha` without Playwright. The Playwright install steps stay in the Dockerfile for now (both paths need to work during Phase 3 verification). Full Playwright removal happens in Task 14.
+Goal: make the container build and run under `DATA_SOURCE=ha` with the new env vars. The Playwright install steps stay in the Dockerfile for now (both paths need to work during Phase 3 verification). Full Playwright removal happens in Task 17.
 
 - [ ] **Step 13.1: Update `.env.example`**
 
@@ -2577,7 +2698,16 @@ DATA_SOURCE=ha
 TIGO_PORTAL_URL=https://smart.tigoenergy.com/p/YOUR_SYSTEM/fleet/system/charts/index
 ```
 
-- [ ] **Step 17.6: Build**
+- [ ] **Step 17.6: Remove the legacy rows from `README.md`**
+
+Task 14 left `DATA_SOURCE` and `TIGO_PORTAL_URL` rows in the README env-var table along with a "for the legacy Tigo scraper" description for `DATA_SOURCE`. Open `README.md` and delete:
+
+1. The `DATA_SOURCE` row from the env-var table (and any surrounding prose referring to the dual-path flag)
+2. The `TIGO_PORTAL_URL` row from the env-var table
+
+Also scan for any remaining narrative text about the "Tigo path" or "legacy scraper" and remove it. The README should read as if HA was always the only data source.
+
+- [ ] **Step 17.7: Build**
 
 ```bash
 dotnet build src/SolarAnnounce/SolarAnnounce.csproj
@@ -2585,7 +2715,7 @@ dotnet build src/SolarAnnounce/SolarAnnounce.csproj
 
 Expected: build succeeds.
 
-- [ ] **Step 17.7: Run all tests**
+- [ ] **Step 17.8: Run all tests**
 
 ```bash
 dotnet test tests/SolarAnnounce.Tests/
@@ -2593,7 +2723,7 @@ dotnet test tests/SolarAnnounce.Tests/
 
 Expected: all tests still pass. The Tigo path had no unit tests, so nothing should be broken by its removal.
 
-- [ ] **Step 17.8: Docker build — verify image shrinks**
+- [ ] **Step 17.9: Docker build — verify image shrinks**
 
 ```bash
 docker build -t solar-announce:ha-only .
@@ -2602,7 +2732,7 @@ docker image ls solar-announce
 
 Expected: build succeeds with no Playwright-related RUN steps. Compare the new image size against `solar-announce:feature-ha` (which still has Playwright) — the reduction should be several hundred MB.
 
-- [ ] **Step 17.9: Smoke-test the Tigo-free container**
+- [ ] **Step 17.10: Smoke-test the Tigo-free container**
 
 ```bash
 docker run --rm --env-file .env -p 8117:8117 --name solar-ha-only solar-announce:ha-only &
@@ -2613,14 +2743,37 @@ docker stop solar-ha-only
 
 Expected: daily kWh string, email delivered with ScottPlot chart.
 
-- [ ] **Step 17.10: Commit**
+- [ ] **Step 17.11: Scoped sanity sweep for residual references**
+
+Run a scoped grep — **not** a repo-wide one, because `docs/superpowers/plans/` deliberately contains "tigo" and "playwright" references as part of the migration narrative and would cause false matches. Scope to source, test, config, and user-facing docs:
 
 ```bash
-git add -u src/SolarAnnounce/SolarAnnounce.csproj \
-           src/SolarAnnounce/Program.cs \
-           Dockerfile \
-           .env.example
-git add src/SolarAnnounce/Services/  # picks up deletions
+# Source + tests + deployment config + user-facing docs
+grep -r -i tigo src/ tests/ Dockerfile docker-compose.yml .env.example README.md CLAUDE.md
+grep -r -i playwright src/ tests/ Dockerfile docker-compose.yml .env.example README.md CLAUDE.md
+```
+
+Expected: both return nothing.
+
+- [ ] **Step 17.12: Explicitly stage deletions and the modified files**
+
+```bash
+# Stage deletions explicitly so the commit doesn't accidentally pick up
+# unrelated Services/ edits.
+git rm src/SolarAnnounce/Services/TigoScraper.cs \
+       src/SolarAnnounce/Services/ITigoScraper.cs
+
+# Stage only the files this task is meant to modify.
+git add src/SolarAnnounce/SolarAnnounce.csproj \
+        src/SolarAnnounce/Program.cs \
+        Dockerfile \
+        .env.example \
+        README.md
+```
+
+- [ ] **Step 17.13: Commit**
+
+```bash
 git commit -m "chore: remove Tigo scraper and Playwright dependency
 
 HA path has been verified in side-by-side testing. Drops:
@@ -2630,20 +2783,30 @@ HA path has been verified in side-by-side testing. Drops:
 - DATA_SOURCE feature flag (branching removed from Program.cs)
 - Chromium install steps from Dockerfile
 - All apt-get system libs required by Chromium
-- TIGO_PORTAL_URL from .env.example
+- TIGO_PORTAL_URL and DATA_SOURCE rows from .env.example and README.md
 
 The service is now single-path, HA-sourced, and measurably
 smaller (container image drops by ~500MB)."
 ```
 
-- [ ] **Step 17.11: Code review**
+- [ ] **Step 17.14: Code review**
 
-Dispatch `superpowers:code-reviewer` with spec Section 9.5 (Phase 5) as context. Confirm:
-- No Tigo references remain anywhere (`grep -r -i tigo .` should return only the historical git log and this plan document)
-- No Playwright references remain (`grep -r -i playwright .` same check)
-- `Program.cs` is the spec-section-4.4 straight-line pipeline
-- The Dockerfile has no Chromium install steps
-- `.env.example` no longer contains `TIGO_PORTAL_URL` or `DATA_SOURCE`
+Dispatch `superpowers:code-reviewer` with spec Section 9.5 (Phase 5) as context. Walk the reviewer through an explicit checklist:
+
+- [ ] `TigoScraper.cs` and `ITigoScraper.cs` no longer exist
+- [ ] `src/SolarAnnounce/SolarAnnounce.csproj` has no `Microsoft.Playwright` PackageReference
+- [ ] `Program.cs` has no `DATA_SOURCE` branching, no `ITigoScraper` references, and matches spec Section 4.4's straight-line pipeline
+- [ ] `Dockerfile` has **none** of the following:
+  - [ ] Any `FROM mcr.microsoft.com/playwright/*` line
+  - [ ] Any `playwright.ps1 install` invocation
+  - [ ] Any `--with-deps chromium` reference
+  - [ ] Any `COPY --from=build /root/.cache/ms-playwright` line
+  - [ ] Any `apt-get install` of Chromium's system deps (`libatk1.0-0`, `libnss3`, `libgbm1`, `libxkbcommon0`, `libasound2t64`, `libxshmfence1`, etc.)
+- [ ] `.env.example` no longer contains `TIGO_PORTAL_URL` or `DATA_SOURCE`
+- [ ] `README.md` no longer lists `TIGO_PORTAL_URL` or `DATA_SOURCE` in its env-var table
+- [ ] `CLAUDE.md` no longer mentions Tigo or Playwright (Task 14 should have already stripped these, but double-check)
+- [ ] The scoped grep in Step 17.11 returned clean
+- [ ] The commit in Step 17.13 only touches the files listed — no unrelated `Services/` changes bundled in
 
 Fix any issues before proceeding to the merge.
 
