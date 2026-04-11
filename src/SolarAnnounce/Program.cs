@@ -14,22 +14,22 @@ try
 
     var tigoUrl = builder.Configuration["TIGO_PORTAL_URL"]
         ?? throw new InvalidOperationException("TIGO_PORTAL_URL is required");
-    var smtpHost = builder.Configuration["SMTP_HOST"]
-        ?? throw new InvalidOperationException("SMTP_HOST is required");
-    var smtpPort = int.Parse(builder.Configuration["SMTP_PORT"] ?? "587");
-    var smtpUser = builder.Configuration["SMTP_USER"]
-        ?? throw new InvalidOperationException("SMTP_USER is required");
-    var smtpPassword = builder.Configuration["SMTP_PASSWORD"]
-        ?? throw new InvalidOperationException("SMTP_PASSWORD is required");
-    var emailFrom = builder.Configuration["EMAIL_FROM"]
-        ?? throw new InvalidOperationException("EMAIL_FROM is required");
-    var emailRecipients = (builder.Configuration["EMAIL_RECIPIENTS"]
-        ?? throw new InvalidOperationException("EMAIL_RECIPIENTS is required"))
-        .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    var smtpOptions = new SolarAnnounce.Options.SmtpOptions(
+        Host: builder.Configuration["SMTP_HOST"]
+            ?? throw new InvalidOperationException("SMTP_HOST is required"),
+        Port: int.Parse(builder.Configuration["SMTP_PORT"] ?? "587"),
+        User: builder.Configuration["SMTP_USER"]
+            ?? throw new InvalidOperationException("SMTP_USER is required"),
+        Password: builder.Configuration["SMTP_PASSWORD"]
+            ?? throw new InvalidOperationException("SMTP_PASSWORD is required"),
+        FromAddress: builder.Configuration["EMAIL_FROM"]
+            ?? throw new InvalidOperationException("EMAIL_FROM is required"),
+        Recipients: (builder.Configuration["EMAIL_RECIPIENTS"]
+            ?? throw new InvalidOperationException("EMAIL_RECIPIENTS is required"))
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
 
     builder.Services.AddTransient<ITigoScraper>(_ => new TigoScraper(tigoUrl));
-    builder.Services.AddTransient<IEmailReporter>(_ =>
-        new EmailReporter(smtpHost, smtpPort, smtpUser, smtpPassword, emailFrom, emailRecipients));
+    builder.Services.AddTransient<IEmailReporter>(_ => new EmailReporter(smtpOptions));
 
     var app = builder.Build();
 

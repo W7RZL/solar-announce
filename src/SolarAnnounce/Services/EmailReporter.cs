@@ -3,47 +3,36 @@ using MailKit.Security;
 using MimeKit;
 using Serilog;
 using SolarAnnounce.Models;
+using SolarAnnounce.Options;
 
 namespace SolarAnnounce.Services;
 
 public class EmailReporter : IEmailReporter
 {
-    private readonly string _smtpHost;
-    private readonly int _smtpPort;
-    private readonly string _smtpUser;
-    private readonly string _smtpPassword;
-    private readonly string _fromAddress;
-    private readonly string[] _recipients;
+    private readonly SmtpOptions _options;
 
-    public EmailReporter(
-        string smtpHost, int smtpPort, string smtpUser, string smtpPassword,
-        string fromAddress, string[] recipients)
+    public EmailReporter(SmtpOptions options)
     {
-        _smtpHost = smtpHost;
-        _smtpPort = smtpPort;
-        _smtpUser = smtpUser;
-        _smtpPassword = smtpPassword;
-        _fromAddress = fromAddress;
-        _recipients = recipients;
+        _options = options;
     }
 
-    public static MimeMessage BuildMessage(SolarReport report, string from, string[] recipients)
+    public static MimeMessage BuildMessage(SolarReport report, SmtpOptions options)
     {
         var message = new MimeMessage();
-        message.From.Add(MailboxAddress.Parse(from));
-        foreach (var recipient in recipients)
+        message.From.Add(MailboxAddress.Parse(options.FromAddress));
+        foreach (var recipient in options.Recipients)
             message.To.Add(MailboxAddress.Parse(recipient));
 
         message.Subject = $"Solar Production for {report.ReportDate:dddd MMMM dd}";
 
         var builder = new BodyBuilder
         {
-            TextBody = $"Solar Production: {report.DailyEnergy}"
+            TextBody = $"Solar Production: {report.DailyEnergy}",
         };
 
-        if (report.HasProduction && report.ChartScreenshot is not null)
+        if (report.ChartPng is not null)
         {
-            builder.Attachments.Add("solarchart.png", report.ChartScreenshot,
+            builder.Attachments.Add("solarchart.png", report.ChartPng,
                 new ContentType("image", "png"));
         }
 
@@ -53,14 +42,14 @@ public class EmailReporter : IEmailReporter
 
     public async Task SendDailyReportAsync(SolarReport report, CancellationToken cancellationToken = default)
     {
-        var message = BuildMessage(report, _fromAddress, _recipients);
+        var message = BuildMessage(report, _options);
 
         using var client = new SmtpClient();
-        await client.ConnectAsync(_smtpHost, _smtpPort, SecureSocketOptions.StartTls, cancellationToken);
-        await client.AuthenticateAsync(_smtpUser, _smtpPassword, cancellationToken);
+        await client.ConnectAsync(_options.Host, _options.Port, SecureSocketOptions.StartTls, cancellationToken);
+        await client.AuthenticateAsync(_options.User, _options.Password, cancellationToken);
         await client.SendAsync(message, cancellationToken);
         await client.DisconnectAsync(true, cancellationToken);
 
-        Log.Information("Email sent to {Recipients}: {Subject}", _recipients, message.Subject);
+        Log.Information("Email sent to {Recipients}: {Subject}", _options.Recipients, message.Subject);
     }
 }

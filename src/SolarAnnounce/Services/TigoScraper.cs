@@ -54,7 +54,7 @@ public class TigoScraper : ITigoScraper
         if (DateTime.TryParse(dateText, out var reportDate) && reportDate.Date < DateTime.Now.Date)
         {
             Log.Information("No report available for today (showing {ReportDate})", reportDate.Date);
-            return new SolarReport("0kWh", DateTime.Now.Date, null);
+            return new SolarReport("0kWh", DateOnly.FromDateTime(DateTime.Now), null);
         }
 
         // Screenshot the chart element
@@ -78,6 +78,6 @@ public class TigoScraper : ITigoScraper
         });
 
         Log.Information("Daily energy: {Energy}", energyText);
-        return new SolarReport(energyText, DateTime.Now.Date, chartScreenshot);
+        return new SolarReport(energyText, DateOnly.FromDateTime(DateTime.Now), chartScreenshot);
     }
 }
