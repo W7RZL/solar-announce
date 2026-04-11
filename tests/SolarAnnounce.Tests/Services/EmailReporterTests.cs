@@ -129,6 +129,7 @@ public class EmailReporterTests
 
         var message = EmailReporter.BuildMessage(report, TestSmtp);
 
+        Assert.NotNull(message.HtmlBody);
         var html = message.HtmlBody;
         var solarIdx = html.IndexOf("Solar Production", StringComparison.Ordinal);
         var imgIdx = html.IndexOf("<img", StringComparison.Ordinal);
