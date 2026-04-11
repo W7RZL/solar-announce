@@ -16,7 +16,9 @@ Home Assistant already has the same underlying data — better, in fact — via 
 
 The redesign makes HA the data source. The service becomes a stateless translator: *HA hourly statistics → chart PNG + plain-text daily total + email*.
 
-## 2. Non-goals
+## 2. Non-goals and requirements
+
+### Non-goals
 
 - Not pulling from the energy-monitoring hardware directly. HA has the data, handles retention, and offers a documented API; bypassing HA would require a local time-series store and re-implement what HA already does.
 - Not changing the HTTP contract. `GET /solarproduction?email=true` still returns plain text (`"12.71kWh"` on success, `"unobtainable."` on any upstream failure). The existing Home Assistant automation must keep working unchanged.
@@ -24,6 +26,13 @@ The redesign makes HA the data source. The service becomes a stateless translato
 - Not introducing persistence, caching, retries, circuit breakers, or any kind of scheduler. The service stays stateless and once-a-day-call-driven.
 - Not adding new endpoints or broadening the API surface.
 - Not changing how Home Assistant performs the TTS announcement.
+- **Not supporting ancient HA versions.** The client relies on `recorder/statistics_during_period` with `"types": ["change"]`, which returns per-bucket deltas directly. Supporting HA versions that don't accept `"change"` would require a cumulative-`sum` fallback with anchor-bucket delta math; we deliberately exclude that complexity.
+
+### Runtime requirements
+
+- **Home Assistant with `"types": ["change"]` support** on `recorder/statistics_during_period`. The target deployment runs a recent HA release where this is well-supported. If HA is ever rolled back far enough to reject `"change"`, the client will fail with a schema error and return `"unobtainable."`; re-enabling the older path would be a deliberate extension, not a silent fallback.
+- **Long-term statistics enabled** for the three energy sensors (this is HA's default for `total_increasing` energy sensors; nothing to configure).
+- **Long-lived access token** for an HA user account with read access to the recorder/statistics API.
 
 ## 3. High-level architecture
 
@@ -84,7 +93,7 @@ public record HaStatisticsResult(
 public record HourlyBucket(DateTimeOffset HourStart, double Kwh);
 ```
 
-**Responsibilities:** open a WebSocket to HA at the configured URL, perform the auth handshake with the long-lived token, send a single `recorder/statistics_during_period` request covering all three sensors, parse the response, compute per-bucket deltas from HA's cumulative `sum` values (or use `change` type when available), close the socket, return a populated `HaStatisticsResult`.
+**Responsibilities:** open a WebSocket to HA at the configured URL, perform the auth handshake with the long-lived token, send a single `recorder/statistics_during_period` request with `"types": ["change"]` covering all three sensors, read the per-bucket `change` kWh values directly from the response, close the socket, return a populated `HaStatisticsResult`.
 
 **Owns:** HA WebSocket protocol knowledge, auth handshake, JSON parsing of HA's statistics schema, local-time-range calculation.
 
@@ -214,9 +223,7 @@ One request covers all three sensors:
 }
 ```
 
-HA responds with per-entity arrays of bucket objects containing `start`, `end`, and `change` (or `sum`) fields.
-
-**Compatibility detail — `change` vs `sum`:** Recent HA versions accept `"types": ["change"]`, which returns the per-bucket delta directly — this is the preferred path. Older HA versions ignore the `types` field entirely and always return the full set of statistic types (`mean`, `min`, `max`, `last_reset`, `state`, `sum`); in that case the client uses the `sum` field and computes per-bucket deltas itself. Because `sum` is cumulative, computing the *first* bucket's delta requires one anchor value from *before* the requested window. The client handles this by requesting one extra prior bucket (i.e., `start_time` set to one hour before local midnight), computing deltas across the extended range, and discarding the first bucket after the math. This is more robust than relying on `last_reset`, which is not guaranteed to align with midnight for `total_increasing` sensors. Unit tests cover both the `"change"` happy path and the `"sum"` fallback including the anchor-bucket handling.
+HA responds with per-entity arrays of bucket objects. Each object carries `start`, `end`, and `change` fields; `change` is the per-bucket delta in kWh and is used directly — no client-side delta math, no anchor bucket, no cumulative arithmetic. This path requires HA with `recorder/statistics_during_period` support for `"types": ["change"]` (see Section 2 for the supported-version requirement). If a future HA version removes or renames `"change"`, the client fails fast with a schema error and returns `"unobtainable."`; that surfaces the problem immediately rather than silently misreporting.
 
 ### 5.4 Response normalization
 
@@ -351,14 +358,15 @@ Two layers, both fast and fully isolated.
 **`HaStatisticsClientTests`** — parses canned HA WebSocket JSON responses against fixtures captured from a real HA instance (redacted of any network-identifying information before commit).
 
 Coverage:
-- Happy path: three sensors, full 24 hours, correct delta computation.
-- Early-morning edge case: partial day of data.
-- Empty result: HA returns `{}`; client returns a `HaStatisticsResult` with empty lists.
-- `success: false` response: client throws with HA's error message.
-- `"change"` vs `"sum"` parsing: both response shapes produce identical `HourlyBucket` lists.
-- Cumulative-to-delta math: `sum: [10, 12, 15]` input → deltas `[2, 3]`, and the first-bucket anchor case.
+- Happy path: three sensors, full 24 hours of `change` buckets, correctly populated into `HaStatisticsResult`.
+- Early-morning edge case: partial day of data (e.g., only hours 0–2 present).
+- Empty result: HA returns `{}`; client returns a `HaStatisticsResult` with empty lists (not an error).
+- Authentication failure: HA returns `auth_invalid`; client throws with a clear message.
+- Protocol error: HA returns `success: false` on the statistics request; client throws with HA's error message.
+- Unexpected schema: bucket object missing the `change` field; client throws a schema error (guards against a future HA version renaming the field).
+- Entity filtering: response contains sensors the service didn't ask for; extras are ignored without error.
 
-To keep tests hermetic, the WebSocket transport is behind an internal interface that the tests fake; the parsing/math logic is exercised directly. No real WebSocket server, no real HA.
+To keep tests hermetic, the WebSocket transport sits behind an internal interface that the tests fake with scripted message sequences. The parsing/normalization logic is exercised directly against JSON fixtures. No real WebSocket server, no real HA.
 
 **`ChartRendererTests`** — deterministic PNG generation.
 
@@ -457,4 +465,4 @@ Single PR from `feature/ha-statistics-source` to `main`.
 
 ## 11. Open questions
 
-None at spec time. Any implementation-level discoveries (e.g., an HA version that rejects `"change"` and requires `"sum"` fallback) are handled by the implementation plan, not this spec.
+None at spec time. If a future HA upgrade or rollback breaks `"types": ["change"]`, the schema error surfaces immediately via `"unobtainable."` and fixing it is a new, scoped change — not an open question on this spec.
