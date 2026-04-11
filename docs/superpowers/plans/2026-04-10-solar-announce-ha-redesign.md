@@ -75,7 +75,7 @@ This uses the `superpowers:using-git-worktrees` skill. If subagents available, t
 - [ ] **Step 1.1: Verify clean working tree**
 
 ```bash
-cd /Users/kmills/repos/containers/solar-announce
+cd <repo>
 git status
 ```
 
@@ -97,14 +97,14 @@ git worktree list
 git branch --show-current
 ```
 
-Expected: both `/Users/kmills/repos/containers/solar-announce` (main) and `/Users/kmills/repos/containers/solar-announce-ha` (feature/ha-statistics-source) shown. Current branch = `feature/ha-statistics-source`.
+Expected: both `<repo>` (main) and `<worktree>` (feature/ha-statistics-source) shown. Current branch = `feature/ha-statistics-source`.
 
 - [ ] **Step 1.4: Copy .env to worktree**
 
 `.env` is gitignored and won't be in the new worktree. The service won't start without it.
 
 ```bash
-cp /Users/kmills/repos/containers/solar-announce/.env /Users/kmills/repos/containers/solar-announce-ha/.env
+cp <repo>/.env <worktree>/.env
 ```
 
 Expected: `.env` exists in the worktree with the existing Tigo/SMTP secrets intact.
@@ -112,7 +112,7 @@ Expected: `.env` exists in the worktree with the existing Tigo/SMTP secrets inta
 - [ ] **Step 1.5: Verify existing build still works**
 
 ```bash
-cd /Users/kmills/repos/containers/solar-announce-ha
+cd <worktree>
 dotnet build src/SolarAnnounce/SolarAnnounce.csproj
 ```
 
@@ -2069,7 +2069,7 @@ Expected: all tests pass.
 `dotnet run` does **not** auto-load `.env` — `docker-compose`'s `env_file` does that at runtime, but a plain `dotnet run` shell does not. Source `.env` manually into the shell environment first:
 
 ```bash
-cd /Users/kmills/repos/containers/solar-announce-ha
+cd <worktree>
 # Load .env into the shell environment for both runs.
 set -a; source .env; set +a
 # .env should already have: TIGO_PORTAL_URL, SMTP_*, EMAIL_* (baseline)
@@ -2834,7 +2834,7 @@ Invoke that skill to choose the merge strategy (direct merge to main, PR, or squ
 - [ ] **Step 18.3: After merge, clean up the worktree**
 
 ```bash
-git worktree remove /Users/kmills/repos/containers/solar-announce-ha
+git worktree remove <worktree>
 git branch -d feature/ha-statistics-source  # or -D if it was merged-squashed and git thinks it's unmerged
 ```
 
