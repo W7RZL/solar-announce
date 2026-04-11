@@ -16,8 +16,19 @@ public class EmailReporterTests
         FromAddress: "solar@example.com",
         Recipients: new[] { "user1@example.com", "user2@example.com" });
 
+    /// <summary>
+    /// The chart is embedded as an inline (LinkedResource) image inside the HTML body,
+    /// not as a MIME attachment. MimeKit exposes the inline image via BodyParts, not
+    /// via Attachments. This helper walks BodyParts and returns true if any part is
+    /// a PNG image.
+    /// </summary>
+    private static bool HasInlinePngImage(MimeMessage message) =>
+        message.BodyParts
+            .OfType<MimePart>()
+            .Any(p => p.ContentType.IsMimeType("image", "png"));
+
     [Fact]
-    public void BuildMessage_WithChart_AttachesPng()
+    public void BuildMessage_WithChart_EmbedsInlinePng()
     {
         var png = new byte[] { 0x89, 0x50, 0x4E, 0x47 };
         var report = new SolarReport("12.5kWh", new DateOnly(2026, 2, 17), png);
@@ -27,14 +38,18 @@ public class EmailReporterTests
         Assert.Equal("solar@example.com", message.From.Mailboxes.First().Address);
         Assert.Equal(2, message.To.Mailboxes.Count());
         Assert.Contains("12.5kWh", message.TextBody);
+        Assert.Contains("12.5kWh", message.HtmlBody);
         Assert.Contains("February", message.Subject);
-        Assert.True(message.Attachments.Any(), "Expected chart attachment");
+        Assert.True(HasInlinePngImage(message), "Expected inline PNG body part");
+        // The chart should be referenced via a CID in the HTML body so clients render
+        // it between the solar line and the low-carbon line.
+        Assert.Contains("cid:", message.HtmlBody);
     }
 
     [Fact]
-    public void BuildMessage_ZeroProductionWithChart_StillAttaches()
+    public void BuildMessage_ZeroProductionWithChart_StillEmbedsPng()
     {
-        // New behavior: no HasProduction gating. Chart attaches whenever ChartPng is non-null,
+        // No HasProduction gating. Chart embeds whenever ChartPng is non-null,
         // even on a zero-production day. Empty-bar charts still carry grid-import info.
         var png = new byte[] { 0x89, 0x50, 0x4E, 0x47 };
         var report = new SolarReport("0.00kWh", new DateOnly(2026, 2, 17), png);
@@ -42,17 +57,19 @@ public class EmailReporterTests
         var message = EmailReporter.BuildMessage(report, TestSmtp);
 
         Assert.Contains("0.00kWh", message.TextBody);
-        Assert.True(message.Attachments.Any(), "Chart should attach on zero-production days too");
+        Assert.True(HasInlinePngImage(message), "Chart should embed on zero-production days too");
     }
 
     [Fact]
-    public void BuildMessage_NullChart_NoAttachment()
+    public void BuildMessage_NullChart_NoInlineImage()
     {
         var report = new SolarReport("0.00kWh", new DateOnly(2026, 2, 17), null);
 
         var message = EmailReporter.BuildMessage(report, TestSmtp);
 
-        Assert.False(message.Attachments.Any(), "No attachment when ChartPng is null");
+        Assert.False(HasInlinePngImage(message), "No inline image when ChartPng is null");
+        // HTML body should still render the text without a cid: reference.
+        Assert.DoesNotContain("cid:", message.HtmlBody);
     }
 
     [Fact]
@@ -77,8 +94,12 @@ public class EmailReporterTests
 
         var message = EmailReporter.BuildMessage(report, TestSmtp);
 
+        // Plain-text fallback
         Assert.Contains("Solar Production: 28.51kWh", message.TextBody);
-        Assert.Contains("Low-carbon: 10.30kWh", message.TextBody);
+        Assert.Contains("Low-carbon grid energy consumed: 10.30kWh", message.TextBody);
+        // HTML body carries the same labels
+        Assert.Contains("Solar Production: 28.51kWh", message.HtmlBody);
+        Assert.Contains("Low-carbon grid energy consumed: 10.30kWh", message.HtmlBody);
     }
 
     [Fact]
@@ -94,5 +115,29 @@ public class EmailReporterTests
 
         Assert.Contains("Solar Production: 28.51kWh", message.TextBody);
         Assert.DoesNotContain("Low-carbon", message.TextBody);
+        Assert.DoesNotContain("Low-carbon", message.HtmlBody);
+    }
+
+    [Fact]
+    public void BuildMessage_HtmlBody_OrdersSolarAboveImageAboveLowCarbon()
+    {
+        var report = new SolarReport(
+            DailyEnergy: "28.51kWh",
+            ReportDate: new DateOnly(2026, 4, 10),
+            ChartPng: new byte[] { 1 },
+            LowCarbonEnergy: "14.60kWh");
+
+        var message = EmailReporter.BuildMessage(report, TestSmtp);
+
+        var html = message.HtmlBody;
+        var solarIdx = html.IndexOf("Solar Production", StringComparison.Ordinal);
+        var imgIdx = html.IndexOf("<img", StringComparison.Ordinal);
+        var lowCarbonIdx = html.IndexOf("Low-carbon", StringComparison.Ordinal);
+
+        Assert.True(solarIdx >= 0, "HTML must contain 'Solar Production'");
+        Assert.True(imgIdx >= 0, "HTML must contain an <img> tag");
+        Assert.True(lowCarbonIdx >= 0, "HTML must contain 'Low-carbon'");
+        Assert.True(solarIdx < imgIdx, "Solar Production line must be above the image");
+        Assert.True(imgIdx < lowCarbonIdx, "Low-carbon line must be below the image");
     }
 }

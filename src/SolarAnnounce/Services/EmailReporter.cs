@@ -1,6 +1,8 @@
+using System.Text;
 using MailKit.Net.Smtp;
 using MailKit.Security;
 using MimeKit;
+using MimeKit.Utils;
 using Serilog;
 using SolarAnnounce.Models;
 using SolarAnnounce.Options;
@@ -25,24 +27,46 @@ public class EmailReporter : IEmailReporter
 
         message.Subject = $"Solar Production for {report.ReportDate:dddd MMMM dd}";
 
+        var builder = new BodyBuilder();
+
+        // Plain-text fallback for clients that don't render HTML. Uses the
+        // same labels so it's identical semantically to the HTML version.
         var textLines = new List<string>
         {
             $"Solar Production: {report.DailyEnergy}",
         };
         if (report.LowCarbonEnergy is not null)
         {
-            textLines.Add($"Low-carbon: {report.LowCarbonEnergy}");
+            textLines.Add($"Low-carbon grid energy consumed: {report.LowCarbonEnergy}");
         }
-        var builder = new BodyBuilder
-        {
-            TextBody = string.Join("\n", textLines),
-        };
+        builder.TextBody = string.Join("\n", textLines);
+
+        // HTML body. Layout:
+        //   Solar Production: XX.XXkWh
+        //   [inline chart image]
+        //   Low-carbon grid energy consumed: XX.XXkWh
+        // The chart is attached as a linked (inline) resource via a CID reference
+        // rather than as a downloadable attachment, so it renders inside the body.
+        var html = new StringBuilder();
+        html.Append("<html><body style=\"font-family: -apple-system, system-ui, sans-serif; font-size: 15px;\">");
+        html.Append($"<p>Solar Production: {report.DailyEnergy}</p>");
 
         if (report.ChartPng is not null)
         {
-            builder.Attachments.Add("solarchart.png", report.ChartPng,
-                new ContentType("image", "png"));
+            var imagePart = builder.LinkedResources.Add("solarchart.png", report.ChartPng);
+            imagePart.ContentId = MimeUtils.GenerateMessageId();
+            imagePart.ContentType.MediaType = "image";
+            imagePart.ContentType.MediaSubtype = "png";
+            html.Append($"<p><img src=\"cid:{imagePart.ContentId}\" alt=\"Solar production chart\" style=\"max-width: 100%; height: auto;\"></p>");
         }
+
+        if (report.LowCarbonEnergy is not null)
+        {
+            html.Append($"<p>Low-carbon grid energy consumed: {report.LowCarbonEnergy}</p>");
+        }
+
+        html.Append("</body></html>");
+        builder.HtmlBody = html.ToString();
 
         message.Body = builder.ToMessageBody();
         return message;
