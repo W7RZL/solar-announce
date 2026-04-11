@@ -84,6 +84,16 @@ public sealed class ChartRenderer : IChartRenderer
         plot.YLabel("kWh");
         plot.XLabel("Hour of day");
 
+        // Force integer-only X ticks (0, 1, 2, ..., 23) regardless of the
+        // visible range. Otherwise ScottPlot's auto-tick-generator picks
+        // 0.5 increments when the focus window is narrow (e.g. 5.5–19.5),
+        // producing confusing "6.5", "7.5" labels for what's supposed to
+        // be an hour-of-day axis.
+        var hourTicks = Enumerable.Range(0, 24)
+            .Select(h => new Tick(h, h.ToString()))
+            .ToArray();
+        plot.Axes.Bottom.TickGenerator = new ScottPlot.TickGenerators.NumericManual(hourTicks);
+
         plot.ShowLegend(Alignment.LowerCenter);
 
         // Light-mode styling
