@@ -126,4 +126,163 @@ public class HaStatisticsClientTests
         Assert.Equal(26.54, dailyTotal, precision: 2);
         Assert.True(transport.Closed, "Client should close the transport after use");
     }
+
+    [Fact]
+    public async Task GetTodaysHourlyStatisticsAsync_PartialDay_ReturnsOnlyAvailableBuckets()
+    {
+        var script = new List<ScriptEntry>
+        {
+            new ScriptEntry.InjectReceive("{\"type\":\"auth_required\"}"),
+            new ScriptEntry.ExpectSend(_ => { }),
+            new ScriptEntry.InjectReceive("{\"type\":\"auth_ok\"}"),
+            new ScriptEntry.ExpectSend(_ => { }),
+            new ScriptEntry.InjectReceive(LoadFixture("HaResponse_Partial.json")),
+        };
+        var client = new HaStatisticsClient(
+            () => new FakeHaWebSocketTransport(script),
+            TestOptions(),
+            NullLogger<HaStatisticsClient>.Instance);
+
+        var result = await client.GetTodaysHourlyStatisticsAsync();
+
+        Assert.Equal(2, result.SolarProduction.Count);
+        Assert.Equal(2, result.GridImport.Count);
+        Assert.Equal(2, result.GridExport.Count);
+        Assert.Equal(0.0, result.SolarProduction.Sum(b => b.Kwh));
+    }
+
+    [Fact]
+    public async Task GetTodaysHourlyStatisticsAsync_EmptyResult_ReturnsEmptyLists()
+    {
+        var script = new List<ScriptEntry>
+        {
+            new ScriptEntry.InjectReceive("{\"type\":\"auth_required\"}"),
+            new ScriptEntry.ExpectSend(_ => { }),
+            new ScriptEntry.InjectReceive("{\"type\":\"auth_ok\"}"),
+            new ScriptEntry.ExpectSend(_ => { }),
+            new ScriptEntry.InjectReceive(LoadFixture("HaResponse_Empty.json")),
+        };
+        var client = new HaStatisticsClient(
+            () => new FakeHaWebSocketTransport(script),
+            TestOptions(),
+            NullLogger<HaStatisticsClient>.Instance);
+
+        var result = await client.GetTodaysHourlyStatisticsAsync();
+
+        Assert.Empty(result.SolarProduction);
+        Assert.Empty(result.GridImport);
+        Assert.Empty(result.GridExport);
+    }
+
+    [Fact]
+    public async Task GetTodaysHourlyStatisticsAsync_AuthInvalid_Throws()
+    {
+        var script = new List<ScriptEntry>
+        {
+            new ScriptEntry.InjectReceive("{\"type\":\"auth_required\"}"),
+            new ScriptEntry.ExpectSend(_ => { }),
+            new ScriptEntry.InjectReceive("{\"type\":\"auth_invalid\",\"message\":\"Invalid access token\"}"),
+        };
+        var client = new HaStatisticsClient(
+            () => new FakeHaWebSocketTransport(script),
+            TestOptions(),
+            NullLogger<HaStatisticsClient>.Instance);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            client.GetTodaysHourlyStatisticsAsync());
+        Assert.Contains("auth_ok", ex.Message);
+    }
+
+    [Fact]
+    public async Task GetTodaysHourlyStatisticsAsync_ResultFailure_Throws()
+    {
+        var script = new List<ScriptEntry>
+        {
+            new ScriptEntry.InjectReceive("{\"type\":\"auth_required\"}"),
+            new ScriptEntry.ExpectSend(_ => { }),
+            new ScriptEntry.InjectReceive("{\"type\":\"auth_ok\"}"),
+            new ScriptEntry.ExpectSend(_ => { }),
+            new ScriptEntry.InjectReceive(
+                "{\"id\":1,\"type\":\"result\",\"success\":false,\"error\":{\"message\":\"unknown entity\"}}"),
+        };
+        var client = new HaStatisticsClient(
+            () => new FakeHaWebSocketTransport(script),
+            TestOptions(),
+            NullLogger<HaStatisticsClient>.Instance);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            client.GetTodaysHourlyStatisticsAsync());
+        Assert.Contains("unknown entity", ex.Message);
+    }
+
+    [Fact]
+    public async Task GetTodaysHourlyStatisticsAsync_MissingChangeField_Throws()
+    {
+        var script = new List<ScriptEntry>
+        {
+            new ScriptEntry.InjectReceive("{\"type\":\"auth_required\"}"),
+            new ScriptEntry.ExpectSend(_ => { }),
+            new ScriptEntry.InjectReceive("{\"type\":\"auth_ok\"}"),
+            new ScriptEntry.ExpectSend(_ => { }),
+            new ScriptEntry.InjectReceive(LoadFixture("HaResponse_MissingChange.json")),
+        };
+        var client = new HaStatisticsClient(
+            () => new FakeHaWebSocketTransport(script),
+            TestOptions(),
+            NullLogger<HaStatisticsClient>.Instance);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            client.GetTodaysHourlyStatisticsAsync());
+        Assert.Contains("change", ex.Message);
+    }
+
+    [Fact]
+    public async Task GetTodaysHourlyStatisticsAsync_ExtraSensorsInResponse_AreIgnored()
+    {
+        const string responseWithExtra = """
+        {
+          "id": 1,
+          "type": "result",
+          "success": true,
+          "result": {
+            "sensor.solar_production_energy": [
+              {"start": "2026-04-10T10:00:00-07:00", "end": "2026-04-10T11:00:00-07:00", "change": 3.9}
+            ],
+            "sensor.grid_import_energy": [
+              {"start": "2026-04-10T10:00:00-07:00", "end": "2026-04-10T11:00:00-07:00", "change": 0.15}
+            ],
+            "sensor.grid_export_energy": [
+              {"start": "2026-04-10T10:00:00-07:00", "end": "2026-04-10T11:00:00-07:00", "change": 2.95}
+            ],
+            "sensor.some_other_sensor": [
+              {"start": "2026-04-10T10:00:00-07:00", "end": "2026-04-10T11:00:00-07:00", "change": 99.9}
+            ]
+          }
+        }
+        """;
+        var script = new List<ScriptEntry>
+        {
+            new ScriptEntry.InjectReceive("{\"type\":\"auth_required\"}"),
+            new ScriptEntry.ExpectSend(_ => { }),
+            new ScriptEntry.InjectReceive("{\"type\":\"auth_ok\"}"),
+            new ScriptEntry.ExpectSend(_ => { }),
+            new ScriptEntry.InjectReceive(responseWithExtra),
+        };
+        var client = new HaStatisticsClient(
+            () => new FakeHaWebSocketTransport(script),
+            TestOptions(),
+            NullLogger<HaStatisticsClient>.Instance);
+
+        var result = await client.GetTodaysHourlyStatisticsAsync();
+
+        Assert.Single(result.SolarProduction);
+        Assert.Equal(3.9, result.SolarProduction[0].Kwh);
+        Assert.Single(result.GridImport);
+        Assert.Single(result.GridExport);
+        // The unrelated sensor's 99.9 value never shows up in the result —
+        // if it did, daily total aggregation downstream would be wrong.
+        Assert.DoesNotContain(result.SolarProduction, b => b.Kwh == 99.9);
+        Assert.DoesNotContain(result.GridImport, b => b.Kwh == 99.9);
+        Assert.DoesNotContain(result.GridExport, b => b.Kwh == 99.9);
+    }
 }
