@@ -2530,6 +2530,7 @@ Observe the HA automation logs and the container logs. If all is well, proceed t
 - Modify: `src/SolarAnnounce/Program.cs` — remove `DATA_SOURCE` branching
 - Modify: `Dockerfile` — switch to plain `aspnet` base image, drop all Playwright steps
 - Modify: `.env.example` — remove `TIGO_PORTAL_URL` and the `DATA_SOURCE` block
+- Modify: `README.md` — remove `DATA_SOURCE` and `TIGO_PORTAL_URL` rows from the env-var table
 - Modify: `CLAUDE.md` — drop any remaining Tigo references if present
 
 - [ ] **Step 17.1: Delete Tigo source files**
@@ -2801,7 +2802,7 @@ Dispatch `superpowers:code-reviewer` with spec Section 9.5 (Phase 5) as context.
   - [ ] Any `playwright.ps1 install` invocation
   - [ ] Any `--with-deps chromium` reference
   - [ ] Any `COPY --from=build /root/.cache/ms-playwright` line
-  - [ ] Any `apt-get install` of Chromium's system deps (`libatk1.0-0`, `libnss3`, `libgbm1`, `libxkbcommon0`, `libasound2t64`, `libxshmfence1`, etc.)
+  - [ ] Any `apt-get install` of Chromium's system deps — check against the current Dockerfile's install list: `libatk1.0-0`, `libatk-bridge2.0-0`, `libcups2`, `libdrm2`, `libxkbcommon0`, `libxcomposite1`, `libxdamage1`, `libxfixes3`, `libxrandr2`, `libgbm1`, `libpango-1.0-0`, `libcairo2`, `libasound2t64`, `libnspr4`, `libnss3`, `libxshmfence1`, `fonts-liberation` (all of these should be gone)
 - [ ] `.env.example` no longer contains `TIGO_PORTAL_URL` or `DATA_SOURCE`
 - [ ] `README.md` no longer lists `TIGO_PORTAL_URL` or `DATA_SOURCE` in its env-var table
 - [ ] `CLAUDE.md` no longer mentions Tigo or Playwright (Task 14 should have already stripped these, but double-check)
