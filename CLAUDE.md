@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Solar-announce is a Dockerized ASP.NET Core Web API that monitors a residential Tigo Energy solar system. When triggered via HTTP, it scrapes production data from Tigo's web portal and optionally emails a daily report with a chart screenshot. Home Assistant handles scheduling (sunset automation) and TTS announcements natively.
+Solar-announce is a Dockerized ASP.NET Core Web API that produces a daily solar report from Home Assistant energy sensors. When triggered via HTTP (typically by a Home Assistant automation at sunset), it fetches today's hourly kWh data from HA's statistics API via WebSocket, renders a bar chart PNG via ScottPlot, and optionally emails a daily report with the chart attached. Home Assistant handles scheduling and TTS announcements natively.
 
 ## Build & Run
 
@@ -31,47 +31,50 @@ The service listens on port 8117.
 
 ### `GET /solarproduction`
 
-Scrapes today's solar production from the Tigo portal.
+Fetches today's solar production from Home Assistant.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `email` | bool | `false` | Send email report with chart screenshot |
+| `email` | bool | `false` | Send email report with chart PNG attachment |
 
-**Response**: Plain text energy string (e.g. `12.71kWh`)
+**Response**: Plain text energy string (e.g. `12.71kWh`), or `unobtainable.` on any upstream failure.
 
 ```bash
-# Scrape only
+# Text only
 curl http://localhost:8117/solarproduction
 
-# Scrape and email
+# Text + email
 curl "http://localhost:8117/solarproduction?email=true"
 ```
 
 ## Configuration
 
-All configuration is via environment variables. Copy `.env.example` to `.env` and fill in real values. The `.env` file is gitignored — never commit secrets.
+All configuration is via environment variables. Copy `.env.example` to `.env` and fill in real values. The `.env` file is gitignored — never commit secrets. Network info (hostnames, tokens, specific sensor entity IDs) is considered sensitive and must never appear in committed files.
 
 ## Architecture
 
 ### Execution Flow
 1. Container starts → ASP.NET Core Web API on port 8117
 2. Home Assistant automation sends `GET /solarproduction?email=true` at sunset
-3. `TigoScraper.GetDailyReportAsync()` — Playwright scrapes Tigo portal, returns SolarReport
-4. If `email=true`: `EmailReporter.SendDailyReportAsync()` — MailKit SMTP with chart attachment
-5. Returns energy string as plain text
+3. `HaStatisticsClient` — opens a WebSocket to HA, performs auth handshake, fetches today's hourly `change` values for the three configured sensors
+4. `ChartRenderer` — uses ScottPlot to draw a fixed-Y-axis light-mode bar chart PNG
+5. If `email=true`: `EmailReporter.SendDailyReportAsync()` — MailKit SMTP with chart attachment
+6. Returns daily solar total as plain text
 
 ### Key Services
 
 | Service | File | Purpose |
 |---------|------|---------|
-| `TigoScraper` | `src/SolarAnnounce/Services/TigoScraper.cs` | Playwright headless scraper for Tigo portal |
+| `HaStatisticsClient` | `src/SolarAnnounce/Services/HaStatisticsClient.cs` | HA WebSocket statistics client |
+| `HaWebSocketTransport` | `src/SolarAnnounce/Services/HaWebSocketTransport.cs` | `ClientWebSocket` wrapper (tests use a fake) |
+| `ChartRenderer` | `src/SolarAnnounce/Services/ChartRenderer.cs` | ScottPlot-based daily chart PNG renderer |
 | `EmailReporter` | `src/SolarAnnounce/Services/EmailReporter.cs` | MailKit SMTP email with chart attachment |
 
 ### NuGet Dependencies
-- **Microsoft.Playwright** — headless browser automation for Tigo portal
+- **ScottPlot** — pure C# chart rendering (no browser)
 - **MailKit** — SMTP email
 - **Serilog / Serilog.AspNetCore** — structured logging (console sink)
 
 ### External Integrations
-- **Tigo Energy portal** (smart.tigoenergy.com) — scraped via Playwright; public share URL uses `/p/{name}/fleet/system/charts/index` path (changed from `/p/{name}/system/charts` in ~2025). The page is a Vue SPA — selectors must wait for Vue to render after `NetworkIdle`.
-- **iCloud SMTP** — email relay for daily reports
+- **Home Assistant** — WebSocket statistics API (`/api/websocket` + `recorder/statistics_during_period` with `"types": ["change"]`). Requires a recent HA version that supports the `change` statistic type.
+- **SMTP relay** — configured email provider for daily reports
