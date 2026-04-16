@@ -1,3 +1,5 @@
+using System.Net.Sockets;
+using MailKit.Security;
 using Xunit;
 using MimeKit;
 using SolarAnnounce.Models;
@@ -140,5 +142,119 @@ public class EmailReporterTests
         Assert.True(lowCarbonIdx >= 0, "HTML must contain 'Low-carbon'");
         Assert.True(solarIdx < imgIdx, "Solar Production line must be above the image");
         Assert.True(imgIdx < lowCarbonIdx, "Low-carbon line must be below the image");
+    }
+}
+
+public class EmailReporterRetryTests
+{
+    private static readonly SmtpOptions TestSmtp = new(
+        Host: "smtp.test",
+        Port: 587,
+        User: "u",
+        Password: "p",
+        FromAddress: "solar@example.com",
+        Recipients: new[] { "user@example.com" });
+
+    private static readonly SolarReport TestReport =
+        new("12.5kWh", new DateOnly(2026, 4, 15), new byte[] { 1 });
+
+    /// <summary>
+    /// Subclass that replaces SMTP transport and delay with fakes.
+    /// Queue exceptions to throw on successive attempts; once the queue
+    /// is empty the send succeeds.
+    /// </summary>
+    private sealed class FakeEmailReporter : EmailReporter
+    {
+        private readonly Queue<Exception> _failures;
+
+        public int SendAttempts { get; private set; }
+        public List<TimeSpan> DelaysObserved { get; } = new();
+
+        public FakeEmailReporter(params Exception[] failures) : base(TestSmtp)
+        {
+            _failures = new Queue<Exception>(failures);
+        }
+
+        protected override Task SendMessageViaSmtpAsync(MimeMessage message, CancellationToken cancellationToken)
+        {
+            SendAttempts++;
+            return _failures.Count > 0 ? Task.FromException(_failures.Dequeue()) : Task.CompletedTask;
+        }
+
+        protected override Task DelayAsync(TimeSpan delay, CancellationToken cancellationToken)
+        {
+            DelaysObserved.Add(delay);
+            return Task.CompletedTask;
+        }
+    }
+
+    [Fact]
+    public async Task SendDailyReport_SucceedsFirstAttempt_NoRetry()
+    {
+        var reporter = new FakeEmailReporter();
+
+        await reporter.SendDailyReportAsync(TestReport);
+
+        Assert.Equal(1, reporter.SendAttempts);
+        Assert.Empty(reporter.DelaysObserved);
+    }
+
+    [Fact]
+    public async Task SendDailyReport_TransientThenSuccess_Retries()
+    {
+        var reporter = new FakeEmailReporter(
+            new SocketException(11));
+
+        await reporter.SendDailyReportAsync(TestReport);
+
+        Assert.Equal(2, reporter.SendAttempts);
+        Assert.Single(reporter.DelaysObserved);
+        Assert.Equal(TimeSpan.FromSeconds(2), reporter.DelaysObserved[0]);
+    }
+
+    [Fact]
+    public async Task SendDailyReport_MultipleTransientThenSuccess_RetriesWithBackoff()
+    {
+        var reporter = new FakeEmailReporter(
+            new SocketException(11),
+            new IOException("connection reset"),
+            new SslHandshakeException("handshake failed"));
+
+        await reporter.SendDailyReportAsync(TestReport);
+
+        Assert.Equal(4, reporter.SendAttempts);
+        Assert.Equal(3, reporter.DelaysObserved.Count);
+        Assert.Equal(TimeSpan.FromSeconds(2), reporter.DelaysObserved[0]);
+        Assert.Equal(TimeSpan.FromSeconds(4), reporter.DelaysObserved[1]);
+        Assert.Equal(TimeSpan.FromSeconds(8), reporter.DelaysObserved[2]);
+    }
+
+    [Fact]
+    public async Task SendDailyReport_AllAttemptsTransient_ThrowsAfterExhaustingRetries()
+    {
+        var reporter = new FakeEmailReporter(
+            new SocketException(11),
+            new SocketException(11),
+            new SocketException(11),
+            new SocketException(11));
+
+        await Assert.ThrowsAsync<SocketException>(
+            () => reporter.SendDailyReportAsync(TestReport));
+
+        Assert.Equal(4, reporter.SendAttempts);
+        Assert.Equal(3, reporter.DelaysObserved.Count);
+    }
+
+    [Fact]
+    public async Task SendDailyReport_NonTransientError_ThrowsImmediately()
+    {
+        var reporter = new FakeEmailReporter(
+            new AuthenticationException("bad credentials"));
+
+        await Assert.ThrowsAsync<AuthenticationException>(
+            () => reporter.SendDailyReportAsync(TestReport));
+
+        Assert.Equal(1, reporter.SendAttempts);
+        Assert.Empty(reporter.DelaysObserved);
     }
 }

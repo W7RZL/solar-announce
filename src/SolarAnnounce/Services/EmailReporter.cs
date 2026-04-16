@@ -1,3 +1,4 @@
+using System.Net.Sockets;
 using System.Text;
 using MailKit.Net.Smtp;
 using MailKit.Security;
@@ -72,16 +73,47 @@ public class EmailReporter : IEmailReporter
         return message;
     }
 
+    private static readonly TimeSpan[] RetryDelays =
+    {
+        TimeSpan.FromSeconds(2),
+        TimeSpan.FromSeconds(4),
+        TimeSpan.FromSeconds(8),
+    };
+
+    private static bool IsTransient(Exception ex) =>
+        ex is SocketException or IOException or SslHandshakeException;
+
     public async Task SendDailyReportAsync(SolarReport report, CancellationToken cancellationToken = default)
     {
         var message = BuildMessage(report, _options);
 
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                await SendMessageViaSmtpAsync(message, cancellationToken);
+                break;
+            }
+            catch (Exception ex) when (attempt < RetryDelays.Length && IsTransient(ex))
+            {
+                Log.Warning(ex, "Email send attempt {Attempt} failed, retrying in {Delay}s",
+                    attempt + 1, RetryDelays[attempt].TotalSeconds);
+                await DelayAsync(RetryDelays[attempt], cancellationToken);
+            }
+        }
+
+        Log.Information("Email sent to {Recipients}: {Subject}", _options.Recipients, message.Subject);
+    }
+
+    protected virtual async Task SendMessageViaSmtpAsync(MimeMessage message, CancellationToken cancellationToken)
+    {
         using var client = new SmtpClient();
         await client.ConnectAsync(_options.Host, _options.Port, SecureSocketOptions.StartTls, cancellationToken);
         await client.AuthenticateAsync(_options.User, _options.Password, cancellationToken);
         await client.SendAsync(message, cancellationToken);
         await client.DisconnectAsync(true, cancellationToken);
-
-        Log.Information("Email sent to {Recipients}: {Subject}", _options.Recipients, message.Subject);
     }
+
+    protected virtual Task DelayAsync(TimeSpan delay, CancellationToken cancellationToken) =>
+        Task.Delay(delay, cancellationToken);
 }
